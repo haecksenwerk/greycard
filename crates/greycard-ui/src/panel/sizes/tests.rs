@@ -16,7 +16,7 @@ fn sized(app: &App, w: f32, h: f32) {
 fn loupe() -> App {
     let app = window(40);
     sized(&app, W, H);
-    app.set_library_right_away(false);
+    crate::panes::set_library_right_away(&app, false);
     app
 }
 
@@ -119,7 +119,7 @@ fn the_left_edge_drags_the_pane_within_its_range() {
 #[test]
 fn the_left_edge_drags_over_the_grid_too() {
     let app = loupe();
-    app.set_library_right_away(true);
+    crate::panes::set_library_right_away(&app, true);
     app.set_grid_open(true);
     settle(&app);
     assert!(
@@ -165,7 +165,12 @@ fn the_strips_edge_drags_its_pictures_height_within_its_range() {
     let (_, width) = layout.place(0).unwrap();
     assert_eq!(
         width,
-        crate::strip::cell_width(0.0, crate::strip::PHOTO + 60.0)
+        crate::strip::cell(
+            0.0,
+            crate::strip::PHOTO + 60.0,
+            crate::strip::Look::default()
+        )
+        .width
     );
     // The ceiling: the whole strip a third of the window's height.
     drag_by(&app, "strip-edge", 0.0, -900.0);

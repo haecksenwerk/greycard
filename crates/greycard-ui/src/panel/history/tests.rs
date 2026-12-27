@@ -850,6 +850,27 @@ fn save(app: &App, state: &Rc<Shared>) {
     show_history(&st, app);
 }
 
+#[test]
+fn quick_brush_settings_follow_undo_and_redo() {
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    save(&app, &state);
+    app.set_brush_size(0.1);
+    save(&app, &state);
+
+    app.invoke_undo();
+    assert_eq!(app.get_brush_size(), 0.05);
+    app.invoke_redo();
+    assert_eq!(app.get_brush_size(), 0.1);
+}
+
 fn rows(app: &App) -> Vec<(String, bool)> {
     let rows = app.get_history_rows();
     (0..rows.row_count())
@@ -1334,7 +1355,7 @@ fn a_first_undo_under_an_override_records_nothing_and_keeps_the_redo() {
 /// window lists takes that seed as its current state, not a step, the
 /// record on it, and the next load reads it back as the seed. The one
 /// it does not list keeps its file a frame nobody developed, the
-/// export its last alone (no state, so a window developing the frame
+/// export on its start (no state, so a window developing the frame
 /// meanwhile joins it), and its next load seeds it as an open does.
 #[test]
 fn an_export_of_a_frame_never_opened_keeps_its_iso_seed() {
@@ -1388,10 +1409,10 @@ fn an_export_of_a_frame_never_opened_keeps_its_iso_seed() {
     let (loaded, seed_again) = crate::panel::browser::load_sidecar(&listed, true);
     assert_eq!(loaded.current().noise.learned_strength, seed);
     assert!(!seed_again, "seeded already");
-    // The one it had not: no state, the export its last.
+    // The one it had not: no state, the export on its start.
     let back = Sidecar::load_as_file(&gone).unwrap().unwrap();
     assert!(!back.line.recorded(), "no state");
-    assert!(back.current_exports.is_empty());
+    assert_eq!(back.current_exports.len(), 1);
     assert!(back.line.last_export.is_some());
     let (_, seed_again) = crate::panel::browser::load_sidecar(&gone, true);
     assert!(seed_again, "seeded at its open");

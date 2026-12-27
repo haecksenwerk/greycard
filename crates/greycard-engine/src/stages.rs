@@ -1741,7 +1741,7 @@ pub fn stages(
         ..wants
     };
     let headroom = greycard_edit::baseline::shown(facts.headroom());
-    let global = edit.detail.options();
+    let global = edit.detail.options().map(|o| o.at_headroom(headroom));
     if wants.bands() && *purpose != Purpose::ModelsSee {
         s.tap(Tap::Planes {
             wants,
@@ -1772,9 +1772,12 @@ pub fn stages(
     // The film's stage, resolved here, where its halation decides ours:
     // a print with its own halation takes our Halation's place, as its
     // grain takes our Grain's in the finish (§878).
-    let film = film(edit, facts, &mut s);
+    let mut film = film(edit, facts, &mut s);
+    if let (Some(film), Purpose::Held(factor)) = (&mut film, purpose) {
+        film.reduced_by = *factor;
+    }
     let mut effects = edit.effects;
-    if film.as_ref().is_some_and(|f| f.halation) {
+    if film.as_ref().is_some_and(|f| f.halation > 0.0) {
         effects.halation.enabled = false;
     }
     s.op_if(
@@ -1840,12 +1843,28 @@ pub fn held_factor(zoom: f32) -> Option<u32> {
 }
 
 /// Whether `edit` may be developed reduced while a slider of it is
-/// held ([`Purpose::Held`]): not with a film, whose pass is the CPU's
-/// over the frame's own size; nor with a mask that reads the Detail
-/// section's planes or the picture from before it, which are the size
-/// of the whole picture and drawn over one that size.
+/// held ([`Purpose::Held`]): not with a mask that reads the Detail
+/// section's planes, which are the size of the whole picture and drawn
+/// over one that size; nor with one that reads the picture (a luminance
+/// or a color range), on or off, whichever picture it reads: a range
+/// over a reduced one is read over more of the frame, and its edge would
+/// move at the release.
 pub fn may_reduce_held(edit: &Edit) -> bool {
-    !edit.film.acts() && edit.detail_wants() == greycard_edit::DetailWants::default()
+    edit.detail_wants() == greycard_edit::DetailWants::default()
+        && !edit.adjustments.iter().any(|a| a.mask.reads_picture())
+}
+
+/// What a held slider's develop of `edit` is for: reduced on a
+/// view at `fit`, its zoom there, that shows the picture small enough
+/// ([`held_factor`]) where the edit lets it ([`may_reduce_held`]); the
+/// viewport's own, in full, otherwise. `reduces` is false on a device
+/// that computes the Detail section wrongly at the reduced size
+/// (`greycard_gpu::held_reduce_faulty`), which is always given the
+/// viewport's.
+pub fn held_purpose(edit: &Edit, fit: Option<f32>, reduces: bool) -> Purpose {
+    fit.filter(|_| reduces && may_reduce_held(edit))
+        .and_then(held_factor)
+        .map_or(Purpose::Viewport, Purpose::Held)
 }
 
 /// The film stage `edit` asks for on the frame `facts` describes, or
@@ -2615,6 +2634,71 @@ mod tests {
             .headroom();
         assert_eq!(dehaze_of(&edit, &merge(tag)).level_scale, shown.exp2());
         assert_eq!(planes_scale(&edit, &merge(tag)), shown.exp2());
+    }
+
+    /// Global local contrast and the masks' detail planes carry a
+    /// merge's shown headroom so Clarity's and Structure's shadow fade
+    /// matches the reference frame; any other raw leaves headroom at 0.
+    #[test]
+    fn the_local_contrast_reads_a_merge_at_its_headroom() {
+        let merge = |headroom| Facts {
+            input: InputKind::Raw {
+                pattern: None,
+                crop: (6000, 4000),
+                tag: Orientation::Normal,
+                warp: None,
+                shading: false,
+                merged: true,
+                headroom,
+                makers: None,
+                own_render: false,
+                lens_corrected: false,
+                monochrome: false,
+                white: None,
+                gains: None,
+            },
+            ..raw(0)
+        };
+        let mut edit = Edit::default();
+        edit.detail.clarity = 0.5;
+        let mut mask = greycard_edit::Adjustment::default();
+        mask.mask
+            .components
+            .push(greycard_edit::mask::Component::default());
+        mask.look.detail.clarity = 0.4;
+        edit.adjustments.push(mask);
+
+        let inspect = |facts: &Facts| {
+            let steps = stages(&edit, &Purpose::Viewport, facts, None);
+            let lc = steps
+                .ops()
+                .find_map(|o| match o {
+                    Stage::LocalContrast(o) => Some(*o),
+                    _ => None,
+                })
+                .expect("local contrast");
+            let planes_scale = steps
+                .steps
+                .iter()
+                .find_map(|s| match s {
+                    Step::Tap(Tap::Planes { level_scale, .. }) => Some(*level_scale),
+                    _ => None,
+                })
+                .expect("planes tap");
+            (lc, planes_scale)
+        };
+
+        let (plain_lc, plain_s) = inspect(&raw(0));
+        assert_eq!(plain_lc, edit.detail.options().unwrap());
+        assert_eq!(plain_lc.headroom, 0.0);
+        assert_eq!(plain_s, 1.0);
+
+        let tag = 1.5537f32;
+        let shown = greycard_edit::baseline::shown(tag);
+        assert_eq!(shown, 1.55);
+        let (merge_lc, merge_s) = inspect(&merge(tag));
+        assert_eq!(merge_lc.headroom, shown);
+        assert_eq!(merge_s, shown.exp2());
     }
 
     /// The defringe's radius and a fixed sharpen radius are in the
@@ -3395,8 +3479,8 @@ mod tests {
         let mut switched_off = brighter.clone();
         switched_off.light.enabled = false;
         assert_eq!(stops(&switched_off), stops(&on));
-        // The film's halation stands in for ours while its switch is
-        // on; off, ours runs again, as it does with no film.
+        // The film's halation stands in for ours at any amount of its
+        // own; at none, ours runs again, as it does with no film.
         let halation = |e: &Edit| {
             stages(e, &Purpose::Viewport, &raw(0), None)
                 .ops()
@@ -3411,9 +3495,15 @@ mod tests {
         glowing.effects.halation.amount = 0.4;
         assert!(glowing.film.halation);
         assert!(!halation(&glowing), "the film's stands in");
-        glowing.film.halation = false;
+        glowing.film.set_halation(0.01);
+        assert!(!halation(&glowing), "at any amount");
+        glowing.film.set_halation(0.0);
         assert!(halation(&glowing));
+        // A hand-written switch on over an amount of none, likewise.
         glowing.film.halation = true;
+        glowing.film.halation_amount = 0.0;
+        assert!(halation(&glowing));
+        glowing.film.set_halation(1.0);
         glowing.film.enabled = false;
         assert!(halation(&glowing), "no film, ours");
     }

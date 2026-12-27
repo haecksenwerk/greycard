@@ -275,6 +275,7 @@ impl Section {
                 onto.geometry.aspect = from.geometry.aspect;
                 onto.geometry.portrait = from.geometry.portrait;
                 onto.geometry.past_edge = from.geometry.past_edge;
+                onto.geometry.fill_edge = from.geometry.fill_edge;
                 onto.geometry.angle = from.geometry.angle;
             }
             Section::Adjustments => {
@@ -284,9 +285,15 @@ impl Section {
                     .adjustments
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| crate::Adjustment {
-                        id: i as u64 + 1,
-                        ..a.clone()
+                    .map(|(i, a)| {
+                        let mut copy = crate::Adjustment {
+                            id: i as u64 + 1,
+                            ..a.clone()
+                        };
+                        if let Some(brush) = &mut copy.quick_brush {
+                            brush.fresh = false;
+                        }
+                        copy
                     })
                     .collect();
             }
@@ -968,10 +975,29 @@ fn parts_in_order(parts: &[Part], whole: &[Section]) -> Vec<Part> {
 /// Whether `edit` has a mask that is `mask` in all but its id.
 fn has_mask(edit: &Edit, mask: &crate::Adjustment) -> bool {
     edit.adjustments.iter().any(|a| {
-        crate::Adjustment {
+        let matching = crate::Adjustment {
             id: mask.id,
             ..a.clone()
-        } == *mask
+        };
+        if matching == *mask {
+            return true;
+        }
+        // A joined copy may have lost its association to avoid two
+        // masks for one brush. It is still the same copied mask.
+        let collides = mask.quick_brush.as_ref().is_some_and(|brush| {
+            edit.adjustments.iter().any(|existing| {
+                existing
+                    .quick_brush
+                    .as_ref()
+                    .is_some_and(|other| other.id == brush.id)
+            })
+        });
+        if matching.quick_brush.is_none() && collides {
+            let mut detached = mask.clone();
+            detached.quick_brush = None;
+            return matching == detached;
+        }
+        false
     })
 }
 
@@ -1146,6 +1172,7 @@ impl Preset {
                 out.edit.geometry.aspect = g.aspect;
                 out.edit.geometry.portrait = g.portrait;
                 out.edit.geometry.past_edge = g.past_edge;
+                out.edit.geometry.fill_edge = g.fill_edge;
                 out.edit.geometry.angle = g.angle;
             }
             None => out.sections.retain(|s| *s != Section::Crop),
@@ -1176,7 +1203,21 @@ impl Preset {
                 for a in &self.edit.adjustments {
                     if onto.adjustments.len() < crate::MAX_MASKS && !has_mask(onto, a) {
                         let id = onto.next_id();
-                        onto.adjustments.push(crate::Adjustment { id, ..a.clone() });
+                        let mut copy = crate::Adjustment { id, ..a.clone() };
+                        if let Some(brush) = &mut copy.quick_brush {
+                            brush.fresh = false;
+                        }
+                        if let Some(brush) = &copy.quick_brush
+                            && onto.adjustments.iter().any(|existing| {
+                                existing
+                                    .quick_brush
+                                    .as_ref()
+                                    .is_some_and(|other| other.id == brush.id)
+                            })
+                        {
+                            copy.quick_brush = None;
+                        }
+                        onto.adjustments.push(copy);
                     }
                 }
             } else {
@@ -1551,6 +1592,21 @@ impl Store {
             return Some(file.to_string());
         }
         Some(format!("{}/{file}", self.group_of(path)?))
+    }
+
+    /// The file `key` names ([`Store::key_of`]), there or not. None for
+    /// a key that is no preset file of the store's own folder or of one
+    /// group's: a settings file edited by hand names nothing outside it.
+    pub fn path_of(&self, key: &str) -> Option<PathBuf> {
+        let (group, file) = match key.split_once('/') {
+            Some((group, file)) => (Some(group), file),
+            None => (None, key),
+        };
+        let path = group.map_or_else(|| self.dir.clone(), |g| self.dir.join(g));
+        let path = path.join(file);
+        let preset = path.extension().is_some_and(|x| x == EXTENSION);
+        // Read back as the key it was, or it climbs out or names a drive.
+        (preset && self.key_of(&path).as_deref() == Some(key)).then_some(path)
     }
 
     /// A group of this name already there, case aside, or the name as
@@ -2498,6 +2554,55 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_brush_copy_detaches_only_on_collision() {
+        let brush = crate::brush::QuickBrush {
+            id: "midtones-minus".into(),
+            ..Default::default()
+        };
+        let mut source = Edit::default();
+        source.adjustments.push(crate::Adjustment {
+            id: 1,
+            name: "Darker".into(),
+            quick_brush: Some(brush.clone()),
+            ..Default::default()
+        });
+        let mut duplicate = source.clone();
+        duplicate.duplicate_mask(0).unwrap();
+        assert_eq!(duplicate.adjustments[0].quick_brush, Some(brush.clone()));
+        assert_eq!(duplicate.adjustments[1].quick_brush, None);
+
+        let copied = Preset::of_mask(&source, 1);
+        let mut fresh_source = source.clone();
+        fresh_source.adjustments[0]
+            .quick_brush
+            .as_mut()
+            .unwrap()
+            .fresh = true;
+        let fresh_copy = Preset::of_mask(&fresh_source, 1);
+        assert!(
+            !fresh_copy.edit.adjustments[0]
+                .quick_brush
+                .as_ref()
+                .unwrap()
+                .fresh
+        );
+        let mut ordinary = source.clone();
+        ordinary.adjustments[0].quick_brush = None;
+        copied.apply(&mut ordinary);
+        assert_eq!(ordinary.adjustments.len(), 2);
+        assert!(ordinary.adjustments[1].quick_brush.is_some());
+        let mut target = Edit::default();
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments[0].quick_brush, Some(brush));
+        target.adjustments[0].name = "Modified".into();
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments.len(), 2);
+        assert_eq!(target.adjustments[1].quick_brush, None);
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments.len(), 2);
+    }
+
+    #[test]
     fn adjustments_come_with_fresh_ids() {
         let mut edit = Edit::default();
         for id in [7, 9] {
@@ -3078,6 +3183,21 @@ mod tests {
         laid.film = from.film.clone();
         laid.film.filter = crate::LensFilter::None;
         assert!(!back.is_applied(&laid), "the filter is the preset's");
+        // Its amounts too, and over a frame's own: a preset with none,
+        // as one from before them, lays the film's own.
+        from.film.set_halation(0.4);
+        from.film.set_grain(1.75);
+        let amounts = Preset::from_edit("Gold", &from, &[Section::Film]);
+        let back = Preset::from_json(&amounts.to_json()).unwrap();
+        assert_eq!(back, amounts);
+        let mut laid = back.applied(&onto);
+        assert_eq!(laid.film, from.film);
+        laid.film.set_grain(1.5);
+        assert!(!back.is_applied(&laid));
+        let json = whole.to_json();
+        assert!(!json.contains("halation_amount") && !json.contains("grain_amount"));
+        let old = whole.applied(&laid).film;
+        assert_eq!((old.halation_held(), old.grain_held()), (1.0, 0.0));
         assert!(Section::Film.by_default());
     }
 
@@ -3521,6 +3641,23 @@ mod tests {
             store.key_of(&store.find("Zed").unwrap().path).unwrap(),
             "zed.gcp"
         );
+        // And back, for a file there or not; a key out of the store, or
+        // of no preset file, names nothing.
+        assert_eq!(store.path_of(&key), Some(store.find("Tri-X").unwrap().path));
+        let gone = store.path_of("gone.gcp");
+        assert_eq!(gone, Some(store.dir().join("gone.gcp")));
+        let out = store.dir().join("zed.gcp");
+        for bad in [
+            "",
+            "..",
+            "../zed.gcp",
+            "film/../zed.gcp",
+            "film/deeper/zed.gcp",
+            "film/ektar.json",
+            out.to_str().unwrap(),
+        ] {
+            assert_eq!(store.path_of(bad), None, "{bad:?}");
+        }
         // A save of a grouped name is written where it is.
         let path = store.find("Portra").unwrap().path;
         let again = Preset::from_edit("portra", &Edit::default(), &[Section::Grain]);
@@ -3624,6 +3761,34 @@ mod tests {
         };
         e.light.exposure = 0.4;
         e
+    }
+
+    /// The fill of a crop's corners goes with the crop, on and off, as it
+    /// stands and fitted to the frame it lands on.
+    #[test]
+    fn a_crop_carries_whether_its_corners_are_filled() {
+        use crate::geometry::{Aspect, Stood};
+        let at = Stood {
+            shape: Some(1.5),
+            facing: None,
+        };
+        for fill in [true, false] {
+            let mut from = cropped([0.0, 0.0, 1.0, 1.0], Aspect::Free);
+            from.geometry.past_edge = true;
+            from.geometry.fill_edge = fill;
+            let mut onto = Edit::default();
+            onto.geometry.fill_edge = !fill;
+            let mut p = Preset::between_frames(&from, &Choice::whole(&[Section::Crop]));
+            assert!(!p.is_applied(&onto));
+            assert_eq!(p.applied(&onto).geometry.fill_edge, fill);
+            p.crop_from = Some((from.geometry.clone(), at));
+            // As it reaches the frame, whatever it stood at in hand.
+            p.edit.geometry.fill_edge = !fill;
+            let fitted = p.crop_onto(&onto.geometry, at);
+            assert_eq!(fitted.applied(&onto).geometry.fill_edge, fill);
+            let light = Preset::between_frames(&from, &Choice::whole(&[Section::Light]));
+            assert_eq!(light.applied(&onto).geometry.fill_edge, !fill);
+        }
     }
 
     #[test]

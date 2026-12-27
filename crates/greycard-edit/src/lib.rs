@@ -57,9 +57,11 @@ mod layout;
 mod line;
 mod loader;
 mod migration;
+mod noreplace;
 mod sections;
 mod sidecar;
 mod sparse;
+mod start;
 #[cfg(test)]
 mod testing;
 
@@ -95,10 +97,11 @@ pub use frames::{
 };
 pub use line::{
     Exported, HISTORY, HandedOver, HeadAt, Line, Measured, Order, Row, Snapshot, Step, TOMBSTONES,
-    Written,
+    Written, file_name_of,
 };
 pub use loader::{ForFrame, Loader, NoStores};
 pub use migration::migrate;
+pub use noreplace::rename_noreplace;
 pub use sections::{
     Demosaic, Detail, DisplayCurve, HotPixels, LEARNED_CHROMA, Learned, Light, Noise, STRUCTURE,
     Sharpen, Tone, WhiteBalance,
@@ -110,6 +113,7 @@ pub use sidecar::{
 };
 #[cfg(feature = "testing")]
 pub use sidecar::{changed_reads, synced_writes};
+pub use start::{Start, Starting};
 
 /// The schema version this build writes.
 pub const VERSION: u32 = 10;
@@ -223,7 +227,26 @@ pub const VERSION: u32 = 10;
 /// median before the log, 2026-12-20. Every converting edit renders
 /// differently, manual points too; an edit with the section off or a
 /// slide renders as at 15.
-pub const PROCESS: u32 = 16;
+///
+/// 17: local contrast shifts Clarity's and Structure's shadow fade and
+/// its luminance floor down by a merge's headroom (keeping the
+/// highlight fade in file stops below the merge's clip), so a merge's
+/// shadows match its reference frame and recovered HDR highlights keep
+/// local contrast, 2026-12-21. A file with no headroom, or an edit with
+/// local contrast at zero globally and in every mask, renders as at 16.
+///
+/// 18: a Bayer raw's measured chromatic aberration is a lens's shift
+/// fitted to the tiles' votes, as X-Trans's is since 9, where a free
+/// polynomial followed a smooth sky's votes and drew fringes; and votes
+/// that fit no lens correct nothing; and Highlights, Midtones, and
+/// Shadows read a pixel beside an edge as its own side of it, where a
+/// sky glowed along a dark ridge, 2026-12-24; and a mask's Refine edge
+/// leaves out the Exposure of a Light section switched off, 2026-12-26.
+/// A picture whose aberration is not measured on a Bayer mosaic, and
+/// whose edit leaves Highlights, Midtones, Shadows, and Whites at zero,
+/// globally and in every mask, and has no refined mask under a Light
+/// section off with an Exposure set, renders as at 17.
+pub const PROCESS: u32 = 18;
 
 /// The process a state the user makes now takes: [`PROCESS`], or in a
 /// test the one it sets for its thread.

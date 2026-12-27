@@ -151,7 +151,8 @@ const fn shown(
 
 /// The pointer's own, which the sheet lists among the keys since a
 /// Lightroom hand looks for them there: not chords, and bound by the
-/// strip's and the grid's cells rather than the key handler.
+/// strip's and the grid's cells, the viewport's wheel, and the
+/// window's own events rather than the key handler.
 const POINTER: &[Binding] = &[
     shown(
         &[],
@@ -162,6 +163,23 @@ const POINTER: &[Binding] = &[
         &[],
         "Shift+click",
         marked::tr!("Select every frame from the open one to this one (with Ctrl, added)"),
+    ),
+    // Alt with the wheel over the picture, and Alt with the side
+    // buttons anywhere (`panel::side_buttons`), step as the arrows do.
+    shown(
+        &[],
+        "Alt+wheel",
+        // Keys sheet: Alt and the wheel, or Alt and the side buttons
+        marked::tr!(
+            "In the Loupe, Compare, and Develop, previous or next frame (with Shift, added)"
+        ),
+    ),
+    shown(
+        &[],
+        "Alt+side buttons",
+        marked::tr!(
+            "In the Loupe, Compare, and Develop, previous or next frame (with Shift, added)"
+        ),
     ),
 ];
 
@@ -302,14 +320,16 @@ pub(crate) const TABLE: &[Group] = &[
             line(
                 &["Tab"],
                 marked::tr!(
-                    "Hide the panels and the filmstrip, and bring them back (in the grid, the side panels; in the lightbox, the left panel)"
+                    "Hide the panels, the filmstrip, the top bar, and the side strips, and bring them back (in the lightbox, the left panel)"
                 ),
             ),
+            act("top-bar", &["F5"], marked::tr!("Toggle top bar")),
             shown(
                 &["F6", "F7", "F8"],
                 "F6, F7, F8",
                 marked::tr!("The filmstrip, the left panel, or the develop panel alone"),
             ),
+            act("side-strips", &["F9"], marked::tr!("Toggle side strips")),
             // Not on a Mac (`NOT_MAC`).
             line(&["F11"], marked::tr!("Full screen, and back")),
             // Linux only (`LINUX_ONLY`).
@@ -319,6 +339,13 @@ pub(crate) const TABLE: &[Group] = &[
             ),
             act("zoom-1to1", &["Space"], marked::tr!("Fit or 1:1")),
             act("zoom-3to1", &["Z"], marked::tr!("Fit or 3:1")),
+            // Shift isolates the active frame in Compare (`follow_view`),
+            // including the zoom keys.
+            shown(
+                &["Shift+Space", "Shift+Z"],
+                "Shift+Space, Shift+Z",
+                marked::tr!("In Compare, fit or zoom the open frame alone"),
+            ),
             act(
                 "mat",
                 &["F"],
@@ -580,6 +607,12 @@ pub(crate) const TABLE: &[Group] = &[
                     "Nudge the focused slider, or its typed value with ↑ ↓; Shift on an arrow for more, Ctrl on the slider for less, and Shift on a drag for finer"
                 ),
             ),
+            shown(
+                &[],
+                "Alt+drag",
+                // Keys sheet: Alt held on a tone slider, Dehaze, or the histogram
+                marked::tr!("On a tone slider, Dehaze, or the histogram, show what clips"),
+            ),
             shown(&[], ", .", marked::tr!("The previous or the next slider")),
             shown(
                 &[],
@@ -765,7 +798,8 @@ const LOUPE: View = View {
 
 /// A line's own keys in the window's words: two chords either of
 /// which does it joined by "or", the chords as they are; a click's
-/// chord with the word after it; the rest translated as one.
+/// chord, a drag's, the wheel's, or the side buttons' with the word
+/// after it; the rest translated as one.
 fn shown_words(s: &str) -> String {
     if let Some((a, b)) = s.split_once(" or ") {
         // Keys sheet: two keys that do the same
@@ -774,6 +808,12 @@ fn shown_words(s: &str) -> String {
     match s.rsplit_once('+') {
         // The pointer's word, after its chord: "Ctrl+click".
         Some((mods, "click")) => format!("{mods}+{}", tr!("click")),
+        // A drag's word, after its chord: "Alt+drag".
+        Some((mods, "drag")) => format!("{mods}+{}", tr!("drag")),
+        // The mouse wheel's word, after its chord: "Alt+wheel".
+        Some((mods, "wheel")) => format!("{mods}+{}", tr!("wheel")),
+        // A mouse's back and forward buttons, after a chord.
+        Some((mods, "side buttons")) => format!("{mods}+{}", tr!("side buttons")),
         _ => text(s),
     }
 }
@@ -1081,6 +1121,18 @@ thread_local! {
     static KEYMAP: RefCell<Keymap> = RefCell::new(Keymap::default());
 }
 
+/// One action moved to `chord`, for another module's tests.
+#[cfg(test)]
+pub(crate) fn set_for_tests(id: &str, chord: &str) {
+    assert!(KEYMAP.with(|m| m.borrow_mut().set(id, chord)));
+}
+
+/// The defaults back, after [`set_for_tests`].
+#[cfg(test)]
+pub(crate) fn reset_for_tests() {
+    KEYMAP.with(|m| m.borrow_mut().reset());
+}
+
 fn with_map<R>(f: impl FnOnce(&Keymap) -> R) -> R {
     KEYMAP.with(|m| f(&m.borrow()))
 }
@@ -1355,7 +1407,7 @@ pub(crate) fn rows(query: &str, mac: bool) -> Vec<KeyRow> {
 /// The sheet's rows for a search: each group's heading over its
 /// lines, a line kept when its keys or its words hold `query` (case
 /// aside), a group kept when a line of it is or its title holds it.
-/// The pointer's two go under the first group. An empty query keeps
+/// The pointer's lines go under the first group. An empty query keeps
 /// everything.
 fn rows_in(map: &Keymap, query: &str, mac: bool) -> Vec<KeyRow> {
     let q = query.trim().to_lowercase();
@@ -1543,11 +1595,34 @@ pub(crate) fn load(app: &App, saved: &BTreeMap<String, String>) {
 
 /// Return the Slint shortcut for the action whose default chord is `default`.
 ///
-/// Only modifier chords (`Ctrl`/`Cmd`, `Alt`, `Meta`) are returned. Bare single
-/// keys stay in the window key handler. Returns empty when `live` is false
-/// (e.g., while a text field or shortcut recorder has focus), when the action
-/// is unbound, or when another action has been rebound onto the same chord.
+/// Only modifier chords (`Ctrl`/`Cmd`, `Alt`, `Meta`) plus bare `Tab` and
+/// function keys (`F1`–`F24`) are returned. Other bare single keys stay in
+/// the window key handler. Returns empty when `live` is false (e.g., while a
+/// text field or shortcut recorder has focus), when the action is unbound,
+/// when another action has been rebound onto the same chord, or when Windows'
+/// menu would refuse it on the active keyboard layout ([`layout`]).
 pub(crate) fn menu_keys(default: &str, live: bool) -> slint::Keys {
+    menu_keys_on(default, live, cfg!(target_os = "macos"))
+}
+
+/// [`menu_keys`] on a Mac or not: a chord bound everywhere but a Mac
+/// (F11) gives none there, so the menu never shows a key that does
+/// nothing. Nor does a bare key (Tab, F7): the Mac's menu takes it
+/// ahead of the window, which then never hears that it is held, so
+/// each repeat would run the item again. The window's key handler
+/// does it there, once.
+fn menu_keys_on(default: &str, live: bool, mac: bool) -> slint::Keys {
+    menu_keys_but(default, live, mac, layout::refuses)
+}
+
+/// [`menu_keys_on`], with `refuses` saying which shortcuts the menu does
+/// not take.
+fn menu_keys_but(
+    default: &str,
+    live: bool,
+    mac: bool,
+    refuses: impl Fn(&slint::Keys) -> bool,
+) -> slint::Keys {
     if !live {
         return slint::Keys::default();
     }
@@ -1562,35 +1637,58 @@ pub(crate) fn menu_keys(default: &str, live: bool) -> slint::Keys {
                 .any(|b| b.id != a.id && m.moved.contains_key(b.id) && m.holds(b, &chord));
         (!taken).then_some(chord)
     });
-    now.and_then(|c| menu_chord_keys(&c)).unwrap_or_default()
+    now.filter(|c| !(mac && (NOT_MAC.contains(&c.as_str()) || is_menu_bare_key(c))))
+        .and_then(|c| menu_chord_keys(&c))
+        .filter(|k| !refuses(k))
+        .unwrap_or_default()
 }
 
-/// Parse a chord string (e.g. `"Ctrl+Shift+E"`) into `slint::Keys` if it
-/// includes a menu-eligible modifier (`Control`, `Alt`, or `Meta`).
+/// Whether `key` is safe as a menu shortcut without a `Ctrl`/`Alt`/`Meta`
+/// modifier: `Tab` and function keys (`F1`–`F24`).
+fn is_menu_bare_key(key: &str) -> bool {
+    key == "Tab"
+        || key
+            .strip_prefix('F')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=24).contains(&n))
+}
+
+/// Parse a chord string (e.g. `"Ctrl+Shift+E"`, `"F5"`, `"Tab"`) into
+/// `slint::Keys` if it includes a menu-eligible modifier (`Control`, `Alt`, or
+/// `Meta`) or is a menu-eligible bare key (`Tab`, `F1`–`F24`).
 /// Slint maps `Control` to `Cmd` on macOS.
 fn menu_chord_keys(chord: &str) -> Option<slint::Keys> {
-    // The key is what follows the last `+`, itself a `+` for "Ctrl++".
+    if chord.is_empty() {
+        return None;
+    }
+    // The key is what follows the last `+`, itself a `+` for "Ctrl++",
+    // or the whole chord when there is no modifier.
     let (mods, key) = match chord.strip_suffix("++") {
-        Some(mods) => (mods, "+"),
-        None => chord.rsplit_once('+')?,
+        Some(mods) => (Some(mods), "+"),
+        None => match chord.rsplit_once('+') {
+            Some((mods, key)) => (Some(mods), key),
+            None => (None, chord),
+        },
     };
     if key.is_empty() {
         return None;
     }
     let mut parts = Vec::new();
-    for m in mods.split('+') {
-        parts.push(match m {
-            "Ctrl" => "Control",
-            "Shift" => "Shift",
-            "Alt" => "Alt",
-            "Meta" => "Meta",
-            _ => return None,
-        });
+    if let Some(mods) = mods {
+        for m in mods.split('+') {
+            parts.push(match m {
+                "Ctrl" => "Control",
+                "Shift" => "Shift",
+                "Alt" => "Alt",
+                "Meta" => "Meta",
+                _ => return None,
+            });
+        }
     }
-    if !parts
+    let has_menu_mod = parts
         .iter()
-        .any(|p| matches!(*p, "Control" | "Alt" | "Meta"))
-    {
+        .any(|p| matches!(*p, "Control" | "Alt" | "Meta"));
+    if !has_menu_mod && !is_menu_bare_key(key) {
         return None;
     }
     // Map chord names that differ from Slint's `Key` variant names.
@@ -1617,6 +1715,13 @@ fn changed(app: &App, state: &Rc<Shared>) {
     show_bindings(app);
     crate::sidebars::show(app);
     app.set_keys_rev(app.get_keys_rev() + 1);
+}
+
+/// The menu's shortcuts asked for again if the keyboard layout changed.
+pub(crate) fn follow_layout(app: &App) {
+    if layout::changed() {
+        app.set_keys_rev(app.get_keys_rev() + 1);
+    }
 }
 
 /// Current chord bound to the action with id `action_id`, or empty if unbound or unknown.
@@ -1767,6 +1872,7 @@ pub(crate) fn install(app: &App) {
     }
 }
 
+mod layout;
 pub(crate) mod menu_repeat;
 
 #[cfg(test)]

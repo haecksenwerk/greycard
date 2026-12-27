@@ -364,7 +364,7 @@ fn ops_alone() {
                 let t = Instant::now();
                 let (out, _) =
                     highlights::inpaint_opposed(&prepared.samples, w, h, &pattern, clips).unwrap();
-                (t.elapsed(), out)
+                (t.elapsed(), out.into_owned())
             });
         }
         if wants("segments") {
@@ -424,6 +424,7 @@ fn ops_alone() {
             texture,
             clarity,
             structure,
+            ..Default::default()
         };
         time(name, runs, || {
             let mut im = image.clone();
