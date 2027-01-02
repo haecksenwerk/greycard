@@ -76,7 +76,7 @@ highlights outside the sky and the water, so on such a picture they
 still tint every highlight.
 
 A preset with no masks leaves the frame's masks alone. To take Fog's
-off again, undo it, or remove its mask in **MASKS**.
+off again, undo it, or remove its two masks in **MASKS**.
 
 If you used greycard before these came with it, the three film presets
 it had, Muted Slide, Red-Filter Mono, and Warm Negative, stay in your
@@ -578,6 +578,8 @@ frame on screen has the brighter outline.
 - ratings, flags, labels and the [ ] turns;
 - a preset click, one history step on each frame;
 - **Sync...**, copy and paste settings;
+- **Auto** in the **LIGHT** header, each raw from its own picture (see
+  [Develop](develop.md));
 - **Export...**, which writes every selected frame (see
   [Export](export.md));
 - the right-click menu.

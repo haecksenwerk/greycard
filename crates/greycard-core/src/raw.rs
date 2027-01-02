@@ -862,7 +862,8 @@ pub struct DngTags {
     /// (`color::Profile::from_frame`).
     pub tone_curve: Option<std::sync::Arc<crate::tone_curve::ToneCurve>>,
     /// The hue map and the look table of the file's own profile (IFD
-    /// 0): its maker's color, which the file's own render applies
+    /// 0): the hue map runs on the embedded route whenever no DCP is
+    /// chosen, and the look table goes on with the file's own render
     /// ([`RawFrame::own_render`]). None for a file with neither, or
     /// whose tables will not read (said in the log).
     pub tables: Option<std::sync::Arc<crate::dcp::DngTables>>,
@@ -1000,6 +1001,9 @@ pub struct Shot {
     /// The gains the camera itself would use for each of its white
     /// balance presets, where its maker note says; empty for the rest.
     pub camera_whites: CameraWhites,
+    /// The lens correction the camera wrote for this frame: what the
+    /// file's own lens is corrected with, before a profile of it.
+    pub lens_tables: Option<crate::lens_tables::LensTables>,
 }
 
 /// A camera's own white balance presets: the gains it keeps for each
@@ -1249,10 +1253,10 @@ impl RawFrame {
     /// Whether the file carries its own render beyond its colors: a
     /// `ProfileGainTableMap`, a phone's local tone mapping, read at the
     /// file's `BaselineExposure` and toned by [`RawFrame::own_curve`].
-    /// The profile's `ProfileHueSatMap` and `ProfileLookTable` (a
-    /// Pixel's) go on with it where the file has them
-    /// ([`DngTags::tables`]), and do not offer a render by themselves.
-    /// Never one of ours (a merge, a
+    /// The profile's `ProfileLookTable` (a Pixel's) goes on with it
+    /// where the file has one ([`DngTags::tables`]), and does not offer
+    /// a render by itself; `ProfileHueSatMap` runs on the embedded
+    /// route with or without it. Never one of ours (a merge, a
     /// linear DNG of a develop), whose tags are not the maker's.
     pub fn own_render(&self) -> bool {
         offers_own_render(
@@ -1506,6 +1510,7 @@ mod tests {
             pixels_per_site: None,
             merged: false,
             camera_whites: Default::default(),
+            lens_tables: None,
         };
         let s = shot.summary("Canon", "Canon EOS R5");
         assert_eq!(s.camera, "Canon EOS R5 \u{b7} RF 50mm F1.2L USM");

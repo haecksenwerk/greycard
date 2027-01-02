@@ -676,6 +676,7 @@ pub(crate) fn show_set(st: &mut State, app: &App) {
         }
     }
     app.set_set_count(chosen_set.len().max(1) as i32);
+    app.set_set_has_raw(crate::panel::auto_light_all::on_selection(st, &chosen_set));
     crate::panel::strip_bar::show_marks(st, app);
     crate::panel::cull::show_back(st, app);
     crate::panel::words::show_frame_words(st, app);
@@ -956,6 +957,8 @@ fn tags_shown(
         return None;
     }
     let next = rebuild_browser(st, app);
+    // The same list, some frames gone or back: the strip and the grid stay put.
+    app.set_rows_held(true);
     if next.is_some() {
         // The step took the window off its frame: where it lands, the
         // step is that frame's to undo too, in Develop. `carry` takes
@@ -2957,6 +2960,7 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 sync_source: _,
                 clipboard: _,
                 mask_clipboard: _,
+                shape_clipboard: _,
                 // No path.
                 look_remove_generation: _,
                 look_removing: _,
@@ -2981,6 +2985,9 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 merge_edits,
                 // `sync::Sync::file_moved`, taken apart there.
                 sync,
+                // A frame moved while Auto waits on it is not the one
+                // pressed on: let go, and counted.
+                auto_light: _,
                 // Folders, the queue's file, or no path.
                 export_looking: _,
                 export_queue_file: _,

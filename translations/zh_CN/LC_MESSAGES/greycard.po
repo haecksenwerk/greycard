@@ -706,6 +706,32 @@ msgstr "关于 greycard"
 msgid "Queued for export, shown as it will export. Edit it from its folder."
 msgstr "已排入导出队列，按导出的样子显示。请到它所在的文件夹中编辑。"
 
+#. LOOK's hover while dimmed; FILM is the section that is on
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+#| msgid "an export is running; rename the look when it is done"
+msgid "FILM sets the look while it is on"
+msgstr "正在导出；请在完成后再重命名风格"
+
+#: crates/greycard-slint/ui/app.slint
+msgid "FILM sets the display curve while it is on"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
+msgid "Profile tone curve takes its place while it is on"
+msgstr ""
+
+#. GRAIN's hover while dimmed; there means the FILM section
+#: crates/greycard-slint/ui/app.slint
+msgid "FILM's own grain is used instead. Set it to 0% there to use this one."
+msgstr ""
+
+#. HALATION's hover while dimmed; there means the FILM section
+#: crates/greycard-slint/ui/app.slint
+msgid ""
+"FILM's own halation is used instead. Set it to 0% there to use this one."
+msgstr ""
+
 #: crates/greycard-slint/ui/app.slint
 msgid "DEVELOP"
 msgstr "修改照片"
@@ -1079,6 +1105,11 @@ msgstr "中性色"
 msgid "WHITE BALANCE"
 msgstr "白平衡"
 
+#. WHITE BALANCE's hover while dimmed, on a monochrome camera's raw
+#: crates/greycard-slint/ui/panel/color.slint
+msgid "Has no effect: this camera records no color"
+msgstr ""
+
 #. Perspective section: set the perspective from the picture's own lines
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Auto"
@@ -1146,6 +1177,11 @@ msgstr "饱和度"
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "COLOR MIXER"
 msgstr "混色器"
+
+#. COLOR MIXER's hover while dimmed
+#: crates/greycard-slint/ui/panel/color.slint
+msgid "Has no effect while BLACK & WHITE is on"
+msgstr ""
 
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Color"
@@ -1987,6 +2023,11 @@ msgstr "画布"
 msgid "LIGHT"
 msgstr "光线"
 
+#. Hover text: Auto in the LIGHT header, with several frames selected
+#: crates/greycard-slint/ui/panel/edit.slint
+msgid "Sets each selected raw from its own picture"
+msgstr ""
+
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "Exposure"
 msgstr "曝光度"
@@ -2113,11 +2154,6 @@ msgstr "迭代次数"
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "Auto threshold"
 msgstr "自动阈值"
-
-#. Sharpen: show where the sharpen lands
-#: crates/greycard-slint/ui/panel/edit.slint
-msgid "Show mask"
-msgstr "显示蒙版"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "OUTPUT SHARPEN"
@@ -3152,6 +3188,11 @@ msgstr "复制蒙版"
 msgid "Hide mask"
 msgstr "新建蒙版"
 
+#. Masks list: a mask's menu, its eye, as words
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Show mask"
+msgstr "显示蒙版"
+
 #. Masks list: a mask's menu
 #: crates/greycard-slint/ui/panel/mask.slint
 #, fuzzy
@@ -3167,6 +3208,13 @@ msgstr "拷贝蒙版"
 msgid "Copy masks"
 msgstr "拷贝蒙版"
 
+#. Masks list: a mask's menu, the copied shape, as the mask's last
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Paste mask"
+msgid "Paste shape"
+msgstr "粘贴蒙版"
+
 #. Masks list: a mask's menu, for masks with no shape
 #: crates/greycard-slint/ui/panel/mask.slint
 #, fuzzy
@@ -3181,10 +3229,27 @@ msgstr "拷贝蒙版"
 msgid "Remove all masks"
 msgstr "移除所有读数"
 
+#. Masks list: a shape's menu, how it joins the shapes above it
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Convert to add"
+msgstr ""
+
+#. Masks list: a shape's menu, how it joins the shapes above it
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Convert to subtract"
+msgstr ""
+
 #. Masks list: a shape's menu, checked while it is inverted
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Invert"
 msgstr "反相"
+
+#. Masks list: a shape's menu
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Duplicate mask"
+msgid "Duplicate"
+msgstr "复制蒙版"
 
 #. Masks list: a shape's menu, its eye, as words
 #: crates/greycard-slint/ui/panel/mask.slint
@@ -3195,6 +3260,20 @@ msgstr ""
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Show"
 msgstr "显示"
+
+#. Masks list: a shape's menu
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Move"
+msgid "Move up"
+msgstr "移动"
+
+#. Masks list: a shape's menu
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Move {}"
+msgid "Move down"
+msgstr "移动 {}"
 
 #. Masks list: a mask's row while a shape of it is found, to a screen reader
 #: crates/greycard-slint/ui/panel/mask.slint
@@ -5415,6 +5494,12 @@ msgstr "正在生成本地预览"
 msgid "Finding masks"
 msgstr "正在查找蒙版"
 
+#: crates/greycard-ui/src/jobs.rs
+#, fuzzy
+#| msgid "Settings"
+msgid "Setting light"
+msgstr "设置"
+
 #. Top bar: jobs that ended failed, beside the ring
 #: crates/greycard-ui/src/jobs.rs
 msgid "{n} failed"
@@ -5813,10 +5898,6 @@ msgstr "画笔不透明度，降低和提高"
 msgid "In Develop, black and white on and off"
 msgstr "在修改照片中，开启或关闭黑白"
 
-#: crates/greycard-ui/src/keys.rs
-msgid "Show the mask"
-msgstr "显示蒙版"
-
 #. Keys sheet: O in crop mode, the next composition guide
 #: crates/greycard-ui/src/keys.rs
 msgid "In the crop, the next guide over it"
@@ -6071,6 +6152,15 @@ msgid ""
 "deleting the rejects from {label}: {done} of {total}; stopping after this "
 "frame"
 msgstr "正在从 {label} 删除排除的照片：{done}/{total}；完成这张后停止"
+
+#. Library's toolbar, the cloud button's hover: the
+#. open folder was never backed up, and no archive
+#. answers to count its frames
+#: crates/greycard-ui/src/panel/archive.rs
+#, fuzzy
+#| msgid ", {} backed up"
+msgid "Not backed up yet"
+msgstr "，已备份 {}"
 
 #: crates/greycard-ui/src/panel/archive.rs
 msgid "Back up..."
@@ -7070,6 +7160,13 @@ msgstr "{lens}（在较小的传感器上测得）"
 msgid "{lens} (body unknown)"
 msgstr "{lens}（机身未知）"
 
+#. Lens section, after the lens name: corrected by the data the camera wrote in the raw
+#: crates/greycard-ui/src/panel/assets.rs
+#, fuzzy
+#| msgid "Camera"
+msgid "camera"
+msgstr "相机"
+
 #. Lens section, after the lens name: profile from an Adobe .lcp file
 #: crates/greycard-ui/src/panel/assets.rs
 msgid "Adobe"
@@ -7219,6 +7316,105 @@ msgstr "预设"
 #: crates/greycard-ui/src/panel/lightroom.rs
 msgid "import canceled"
 msgstr "已取消导入"
+
+#. Status line: Auto in the Light section, pressed on several frames
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "{done} of {n} frame"
+#| msgid_plural "{done} of {n} frames"
+msgid "Auto set on {n} frame"
+msgid_plural "Auto set on {n} frames"
+msgstr[0] "{done}/{n} 张照片"
+
+#. Status line: ends "Auto set on 74 frames", as the next five do
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "; {n} not found"
+#| msgid_plural "; {n} not found"
+msgid ", {n} not raw"
+msgid_plural ", {n} not raw"
+msgstr[0] "；{n} 张未找到"
+
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "read-only"
+msgid ", {n} read-only"
+msgid_plural ", {n} read-only"
+msgstr[0] "只读"
+
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "{} is offline"
+msgid ", {n} skipped (offline)"
+msgid_plural ", {n} skipped (offline)"
+msgstr[0] "{} 已脱机"
+
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "; {n} changed since"
+#| msgid_plural "; {n} changed since"
+msgid ", {n} changed since"
+msgid_plural ", {n} changed since"
+msgstr[0] "；{n} 张此后已更改"
+
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "{n} failed"
+#| msgid_plural "{n} failed"
+msgid ", {n} skipped"
+msgid_plural ", {n} skipped"
+msgstr[0] "{n} 个失败"
+
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "{n} failed"
+#| msgid_plural "{n} failed"
+msgid ", {n} failed"
+msgid_plural ", {n} failed"
+msgstr[0] "{n} 个失败"
+
+#. Auto in the Light section, pressed on several frames
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#: crates/greycard-ui/src/rows.rs
+#, fuzzy
+#| msgctxt "watermark place"
+#| msgid "Bottom right"
+msgid "Auto light"
+msgstr "右下"
+
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "its head could not be read"
+msgid "its shape could not be read"
+msgstr "无法读取其文件头"
+
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "its head could not be read"
+msgid "its sidecar could not be read"
+msgstr "无法读取其文件头"
+
+#. Status line and jobs list: the frames Auto still had waiting
+#. are in no list now, another folder being open
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "stopped: the folder can no longer be read"
+msgid "Auto stopped: its frames are no longer listed"
+msgstr "已停止：已无法读取该文件夹"
+
+#. Jobs list: Auto on several frames, by frames done
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "{done} of {total} files"
+msgid "{done} of {total}"
+msgstr "{done}/{total} 个文件"
+
+#. Status line and jobs list: Auto on several frames, by its Stop
+#: crates/greycard-ui/src/panel/auto_light_all.rs
+#, fuzzy
+#| msgid "stopped"
+msgid "Auto stopped"
+msgstr "已停止"
 
 #: crates/greycard-ui/src/panel/beside.rs
 #: crates/greycard-ui/src/panel/deliver.rs
@@ -11601,6 +11797,15 @@ msgid "{n} sync"
 msgid_plural "{n} syncs"
 msgstr[0] "{n} 次同步"
 
+#. Auto in the Light section, pressed on several frames
+#: crates/greycard-ui/src/rows.rs
+#, fuzzy
+#| msgid "{n} preset"
+#| msgid_plural "{n} presets"
+msgid "{n} press of Auto"
+msgid_plural "{n} presses of Auto"
+msgstr[0] "{n} 个预设"
+
 #: crates/greycard-ui/src/rows.rs
 msgid "{n} undo"
 msgid_plural "{n} undos"
@@ -11692,6 +11897,14 @@ msgstr[0] "未应用粘贴"
 msgid "the sync was not applied to it"
 msgid_plural "the sync was not applied to them"
 msgstr[0] "未应用同步"
+
+#: crates/greycard-ui/src/rows.rs
+#, fuzzy
+#| msgid "the undo was not applied to it"
+#| msgid_plural "the undo was not applied to them"
+msgid "Auto was not applied to it"
+msgid_plural "Auto was not applied to them"
+msgstr[0] "未应用撤销"
 
 #: crates/greycard-ui/src/rows.rs
 msgid "the undo was not applied to it"
@@ -11867,14 +12080,14 @@ msgid "Focus"
 msgstr "对焦"
 
 #: crates/greycard-ui/src/sync.rs
-msgid "{n} edit waiting for {name}"
-msgid_plural "{n} edits waiting for {name}"
-msgstr[0] "{n} 项编辑正在等待 {name}"
-
-#: crates/greycard-ui/src/sync.rs
 msgid "; {n} cannot tell which copy is its own"
 msgid_plural "; {n} cannot tell which copy are their own"
 msgstr[0] "；{n} 项无法判断哪个副本属于自己"
+
+#: crates/greycard-ui/src/sync.rs
+msgid "{n} edit waiting for {name}"
+msgid_plural "{n} edits waiting for {name}"
+msgstr[0] "{n} 项编辑正在等待 {name}"
 
 #: crates/greycard-ui/src/sync.rs
 msgid "its root"
@@ -12109,6 +12322,9 @@ msgstr "正在检查..."
 #: crates/greycard-ui/src/update.rs
 msgid "the release page is open in the browser: {url}"
 msgstr "已在浏览器中打开发布页面：{url}"
+
+#~ msgid "Show the mask"
+#~ msgstr "显示蒙版"
 
 #~ msgid "1 to 5, 0"
 #~ msgstr "1 到 5、0"

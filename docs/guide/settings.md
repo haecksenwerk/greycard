@@ -117,7 +117,8 @@ view as the others fold: all of it if it fits, else from its title.
 #### Show the menu bar
 
 Linux only, and off by default: whether the menu bar stays drawn at
-the top of the window. Off, a tap of **Alt** shows it for one pick.
+the top of the window. Off, a tap of **Alt** shows it for one pick,
+except while the mask brush is over the view, where Alt erases.
 **Ctrl+M** and **View** › **Menu bar** turn the same switch.
 
 #### Keep the selected frame centered in the filmstrip
@@ -432,7 +433,7 @@ menu's **Color profile** row.
 
 ### Edit in
 
-The apps the frame menu's **Edit in** opens a frame in, one a row by
+The apps the frame menu's **Edit in** opens frames in, one a row by
 name, in the order you added them. **Add...** picks another; **×** takes
 one off. Each can have a name of its own, **TIFF** or **Raw** for what
 it is handed, and the arguments it starts with. For a **Raw** app, **The

@@ -256,9 +256,13 @@ impl Section {
             Section::Tint => onto.tint = from.tint,
             Section::Look => onto.look_lut = from.look_lut.clone(),
             // With the lens's squeeze, which the geometry holds since
-            // that is where it acts.
+            // that is where it acts. Whether the camera's tables come
+            // first is each frame's own.
             Section::Lens => {
-                onto.lens = from.lens.clone();
+                onto.lens = crate::Lens {
+                    camera_tables: onto.lens.camera_tables,
+                    ..from.lens.clone()
+                };
                 onto.geometry.desqueeze = from.geometry.desqueeze;
             }
             Section::Vignette => onto.vignette = from.vignette,
@@ -339,7 +343,15 @@ impl Section {
             Section::Grading => a.grading == b.grading,
             Section::Tint => a.tint == b.tint,
             Section::Look => a.look_lut == b.look_lut,
-            Section::Lens => a.lens == b.lens && a.geometry.desqueeze == b.geometry.desqueeze,
+            // As `copy` lays it, the camera's tables each frame's own.
+            Section::Lens => {
+                a.lens
+                    == crate::Lens {
+                        camera_tables: a.lens.camera_tables,
+                        ..b.lens.clone()
+                    }
+                    && a.geometry.desqueeze == b.geometry.desqueeze
+            }
             Section::Vignette => a.vignette == b.vignette,
             Section::Grain => a.grain == b.grain,
             Section::Bloom => a.effects.bloom == b.effects.bloom,
@@ -2385,6 +2397,27 @@ mod tests {
         d
     }
 
+    /// Whether the camera's own tables correct the lens stays each
+    /// frame's, whichever of the two a section is copied from.
+    #[test]
+    fn a_copied_lens_section_leaves_each_frames_tables() {
+        let old = Edit::default();
+        let mut new = Edit::default();
+        new.lens.camera_tables = true;
+        assert!(Section::Lens.same(&old, &new));
+        for (from, onto) in [(&old, &new), (&new, &old)] {
+            let mut from = from.clone();
+            from.lens.vignetting = false;
+            let preset = Preset::from_edit("Lens", &from, &[Section::Lens]);
+            let mut pasted = onto.clone();
+            Section::Lens.copy(&from, &mut pasted);
+            for laid in [preset.applied(onto), pasted] {
+                assert!(!laid.lens.vignetting);
+                assert_eq!(laid.lens.camera_tables, onto.lens.camera_tables);
+            }
+        }
+    }
+
     /// A lens picked by hand goes with the profile's part and with the
     /// whole section, as the profile's switch does.
     #[test]
@@ -2577,6 +2610,47 @@ mod tests {
                     p.name,
                     c.shape.name()
                 );
+            }
+        }
+    }
+
+    /// A shipped preset's effect radii and depth fades are ones the
+    /// panel's sliders can set: a radius past them renders as the
+    /// slider's end, and the panel cuts a longer fade back.
+    #[test]
+    fn a_shipped_presets_radii_and_depth_fades_are_within_the_sliders() {
+        use crate::effects::{NARROW, WIDE};
+        // The Near fade and Far fade sliders' end (`mask.slint`).
+        const FADE_MOST: f32 = 0.5;
+        for s in SHIPPED {
+            let p = Preset::from_json(s.text).unwrap();
+            let fx = &p.edit.effects;
+            for (what, radius, (low, high)) in [
+                ("Bloom", fx.bloom.radius, NARROW),
+                ("Halation", fx.halation.radius, NARROW),
+                ("Diffusion", fx.diffusion.radius, WIDE),
+            ] {
+                assert!(
+                    (low..=high).contains(&radius),
+                    "{}: {what} radius {radius}",
+                    p.name
+                );
+            }
+            for c in p.edit.adjustments.iter().flat_map(|a| &a.mask.components) {
+                if let crate::mask::Shape::Depth {
+                    near_feather,
+                    far_feather,
+                    ..
+                } = c.shape
+                {
+                    for fade in [near_feather, far_feather] {
+                        assert!(
+                            (0.0..=FADE_MOST).contains(&fade),
+                            "{}: depth fade {fade}",
+                            p.name
+                        );
+                    }
+                }
             }
         }
     }

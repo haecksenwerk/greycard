@@ -35,7 +35,7 @@ import { LightSection, NoiseSection, DetailSection, OutputSharpenSection, Sharpe
 export { DetailWords, NoiseWords } from "panel/edit.slint";
 export { StripMarks } from "stores/marks.slint";
 import { MaskAction, MasksState, ShapeAction } from "stores/masks.slint";
-export { MaskAction, MaskHandles, MaskPin, MasksState, PinIcon, ShapeAction } from "stores/masks.slint";
+export { MaskAction, MaskHandles, MaskPin, MasksState, PinIcon, ShapeAction, ShapeMode } from "stores/masks.slint";
 export { FilterPresetState, FilterState } from "stores/filters.slint";
 export { ExportMenuState } from "stores/export-menu.slint";
 export { MetaFields } from "stores/meta-fields.slint";
@@ -235,6 +235,8 @@ export component App inherits Window {
     /// How many frames the selection holds, the current one among
     /// them: 1 with a frame open and nothing else chosen.
     in property <int> set-count: 1;
+    // Several frames are selected, a raw among them.
+    in property <bool> set-has-raw;
     /// Escape over a set of more than one: back to the current frame.
     callback set-collapsed();
     /// Ctrl+Shift+S, or the presets' Sync button: the sync sheet.
@@ -329,8 +331,8 @@ export component App inherits Window {
     /// The apps the frame menu's Edit in offers, by name: those of the
     /// Settings sheet's list still on the disk. None offers no Edit in.
     in property <[string]> edit-in-apps: [];
-    /// Whether each of them is offered for the frame right-clicked: a
-    /// raw app is greyed for a frame that is not a camera raw.
+    /// Whether each of them is offered for the selection: a raw app is
+    /// greyed for one with no camera raw in it.
     in property <[bool]> edit-in-enabled: [];
     /// Whether each is sent the raw, which exports nothing, so an
     /// export under way does not grey it.
@@ -339,8 +341,8 @@ export component App inherits Window {
     /// Which of them are greyed now: those not offered, and while an
     /// export is under way those that need one.
     pure callback edit-in-greyed([bool], [bool], bool) -> [bool];
-    /// The frame right-clicked, exported and handed to the app at that
-    /// place of `edit-in-apps`.
+    /// The selection, exported and handed to the app at that place of
+    /// `edit-in-apps`.
     callback menu-edit-in(int);
     /// The frame menu's Reset to Original, over the selection.
     callback menu-reset();
@@ -1167,6 +1169,11 @@ export component App inherits Window {
     /// its own events tell it (`panel::side_buttons`), whatever
     /// element has the press.
     in property <bool> mouse-held;
+    /// Alt is down, as the window's own events tell it
+    /// (`panel::side_buttons`), whichever control has the keys: a menu
+    /// or a text field keeps its keys to itself, and a button passes on
+    /// only the press.
+    in property <bool> alt-held;
     /// Whether Alt's step of the frames may be asked now: as
     /// `can-visit`, but that a slider only left with the keys after its
     /// use holds nothing (`mouse-step` takes them back).
@@ -1641,6 +1648,9 @@ export component App inherits Window {
     /// The grid header's Back up or Bring back: its words, empty for
     /// none, and its choices by name.
     in property <string> archive-header: "";
+    /// Something is not backed up, a frame or an edit, and the words
+    /// above say what: the button's mark.
+    in property <bool> archive-header-behind: false;
     in property <[string]> archive-choices: [];
     /// The header's menu with more than one choice: each in full
     /// ("Back up to nas (3 frames not on nas)..."), in the same order.
@@ -2690,6 +2700,13 @@ export component App inherits Window {
     callback darken-quick-brush();
     callback brighten-quick-brush();
     callback select-quick-brush(string);
+    // Alt held with the brush: the stroke is an Erase, and `brush-op`
+    // stays as it is (`Viewport.brush-alt-erase`).
+    out property <bool> brush-alt-erase: view.brush-alt-erase;
+    // The mask brush over the view with no sheet up: Alt is the brush's
+    // and not the menu bar's (`brush-keeps-alt` on Linux,
+    // `window_fit::alt_menu` on Windows).
+    out property <bool> brush-has-alt: view.brush-over && !root.sheet-open();
     in-out property <float> brush-scale: 0;
     // The color pick's square: its side in the picture's pixels, one
     // of 5, 11, 21, and 41, and a picture pixel's side on the view.
@@ -2884,8 +2901,10 @@ export component App inherits Window {
         }
     }
     // The tab shown changed, by a tab or by a frame frozen in the export
-    // queue: Find a lens, if it had the focus, is gone with its section.
+    // queue: whatever had the focus there is gone with its section, Find a
+    // lens among them.
     changed shown-tab => {
+        Typing.close-all();
         root.turn-sliders-gone();
         Typing.lens-filter = false;
         LabelColumn.masks = root.shown-tab == "Masks";
@@ -5037,6 +5056,9 @@ export component App inherits Window {
     /// Temporary reveal of a hidden drawn menu bar after a clean Alt tap.
     in-out property <bool> menu-peek: false;
     property <bool> alt-armed: false;
+    /// Alt is the mask brush's here, and a tap of it opens no hidden bar.
+    /// One already open still closes.
+    property <bool> brush-keeps-alt: root.brush-has-alt && !root.menu-peek;
     callback menu-bar-changed();
     /// Cancel an armed Alt tap (e.g., on mouse press or focus loss), and
     /// optionally dismiss an active `menu-peek` (when clicking outside the bar
@@ -5052,7 +5074,8 @@ export component App inherits Window {
     /// any other key or modifier cancels the tap.
     function alt-tap-pressed(e: KeyEvent) {
         if (e.text == Key.Alt && !e.modifiers.control && !e.modifiers.shift && !e.modifiers.meta) {
-            if (!e.repeat && keys.has-focus && !SliderHold.held && root.menu-bar-hideable
+            if (!e.repeat && keys.has-focus && !SliderHold.held && !root.mouse-held
+                    && !root.brush-keeps-alt && root.menu-bar-hideable
                     && !root.menu-bar-shown && root.bar-free) {
                 root.alt-armed = true;
                 alt-peek-limit.stop();
@@ -5068,7 +5091,10 @@ export component App inherits Window {
         if (e.text != Key.Alt || !root.alt-armed) { return false; }
         root.alt-armed = false;
         alt-peek-limit.stop();
-        if (!root.menu-bar-hideable || root.menu-bar-shown || !root.bar-free) { return false; }
+        if (!root.menu-bar-hideable || root.menu-bar-shown || !root.bar-free
+                || root.brush-keeps-alt) {
+            return false;
+        }
         root.menu-peek = !root.menu-peek;
         return true;
     }
@@ -7243,6 +7269,7 @@ export component App inherits Window {
                 if root.banner-h > 0: Rectangle { height: root.banner-h; }
                 if !root.grid-open && root.library-bar-h > 0: Rectangle { height: root.library-bar-h; }
                 view := Viewport {
+                    alt-held: root.alt-held;
                     horizontal-stretch: 1;
                     // No width of its own from the picture it shows: the row
                     // gives it the room, beside the Original's pane too.
@@ -7445,6 +7472,10 @@ export component App inherits Window {
                         scope-selection <=> root.scope-selection;
                         scope-mask-active: root.scope-mask-active;
                         scope-selection-changed => { root.scope-selection-changed(); }
+                        proofing <=> root.proofing;
+                        gamut-warning <=> root.gamut-warning;
+                        proof-name: root.proof-shown;
+                        proof-changed => { root.proof-changed(); }
                         vector-zoom <=> root.vector-zoom;
                         vector-zoom-changed => { root.vector-zoom-changed(); }
                         clip-shadows-lit: root.clip-shadows-lit;
@@ -7875,6 +7906,8 @@ export component App inherits Window {
                                     collapsed-look <=> root.collapsed-look;
                                     // A film's print takes the look's place.
                                     superseded: root.film-acting;
+                                    // LOOK's hover while dimmed; FILM is the section that is on
+                                    superseded-why: @tr("FILM sets the look while it is on");
                                     look-enabled <=> root.look-enabled;
                                     look-name <=> root.look-name;
                                     look-strength <=> root.look-strength;
@@ -8006,10 +8039,15 @@ export component App inherits Window {
                                     display-curve <=> root.display-curve;
                                     show-display-curve: root.target == 0 && root.raw-input;
                                     display-curve-inert: (root.camera-tone-curve && root.camera-profile-has-curve) || root.film-acting;
+                                    // The display curve's hover while dimmed
+                                    display-curve-why: root.film-acting
+                                        ? @tr("FILM sets the display curve while it is on")
+                                        : @tr("Profile tone curve takes its place while it is on");
                                     collapsed-light <=> root.collapsed-light;
                                     opened-alone => { root.alone-with-masks(); }
                                     target-name <=> root.target-name;
                                     raw-input: root.raw-input;
+                                    set-has-raw: root.set-has-raw;
                                     auto-shown: root.target == 0;
                                     light-auto => { root.light-auto(); }
                                     view-changed => { root.view-changed(); }
@@ -8799,6 +8837,8 @@ export component App inherits Window {
                                     superseded: root.film-acting && (round(root.film-grain * 100) > 0
                                         || (root.film-grain-split && !root.film-one-color
                                             && round(root.film-grain-chroma * 100) > 0));
+                                    // GRAIN's hover while dimmed; there means the FILM section
+                                    superseded-why: @tr("FILM's own grain is used instead. Set it to 0% there to use this one.");
                                     grain-enabled <=> root.grain-enabled;
                                     collapsed-grain <=> root.collapsed-grain;
                                     grain-amount <=> root.grain-amount;
@@ -8834,6 +8874,8 @@ export component App inherits Window {
                                     reorder-ended(commit) => { return effects-stack.end(commit); }
                                     // The film's own halation stands in for it.
                                     superseded: root.film-acting && round(root.film-halation * 100) > 0;
+                                    // HALATION's hover while dimmed; there means the FILM section
+                                    superseded-why: @tr("FILM's own halation is used instead. Set it to 0% there to use this one.");
                                     one-of-panel: !root.grid-open;
                                     has-reset: true;
                                     reset-live: root.section-resets.halation;
@@ -9223,6 +9265,7 @@ export component App inherits Window {
         sync-retry => { root.sync-retry(); }
         focus-keys => { keys.focus(); }
         archive-text: root.archive-header;
+        archive-behind: root.archive-header-behind;
         archive-choices: root.archive-header-choices;
         archive-pressed(i) => { root.archive-header-pressed(i); }
         reject-count: root.reject-count;

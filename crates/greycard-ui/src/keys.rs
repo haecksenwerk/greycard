@@ -569,13 +569,19 @@ pub(crate) const TABLE: &[Group] = &[
                 "Ctrl+[ Ctrl+]",
                 marked::tr!("Brush opacity, less and more"),
             ),
+            shown(
+                &[],
+                "Alt+drag",
+                // Keys sheet: Alt held while painting a mask with the brush
+                marked::tr!("Erase with the mask brush"),
+            ),
             // Lightroom's key for the black and white.
             act(
                 "black-white",
                 &["V"],
                 marked::tr!("In Develop, black and white on and off"),
             ),
-            act("show-mask", &["O"], marked::tr!("Show the mask")),
+            act("show-mask", &["O"], marked::tr!("Show overlay")),
             // O's other line, as J has two: crop mode is the Crop
             // tab's, where no mask is shown. Lightroom's crop keys.
             act(

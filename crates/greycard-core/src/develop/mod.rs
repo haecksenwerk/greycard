@@ -115,8 +115,9 @@ pub struct DevelopSettings {
     /// develop (the file's render's exposure: [`gain_table`]'s doc);
     /// `None` leaves the map off, as it is by default. A frame with no
     /// map has nothing to apply. With no [`profile`](Self::profile)
-    /// chosen, the file's own hue map and look table go on with it, the
-    /// look table read at these stops where they are over zero.
+    /// chosen, the file's own look table goes on with it, read at these
+    /// stops where they are over zero; the file's own hue map runs on
+    /// the embedded route with or without it.
     pub gain_table: Option<f32>,
     /// Whether a DNG's own `GainMap` opcodes (`OpcodeList2` and
     /// `OpcodeList3`), its correction of the lens's shading, are
@@ -661,10 +662,13 @@ pub struct Prepared {
     /// here.
     pub gain_table: Option<gain_table::PlacedGainTable>,
     /// The file's own profile ([`color::Profile::from_frame`]), for a
-    /// file whose own render brings a hue map or a look table: applied
-    /// in [`finish`] with the gain table map, when the settings ask for
-    /// that render. None where the settings name a profile in its place:
-    /// the file's own is not read then, and may have no usable matrix.
+    /// color file that carries a hue map, or a look table with its own
+    /// render: applied in [`finish`] when no profile is chosen in its
+    /// place. Its look table is kept only when the file offers its own
+    /// render ([`RawFrame::own_render`]), and runs only when the
+    /// settings ask for that render. None on a monochrome sensor, or
+    /// where the settings name a profile in its place: the file's own
+    /// is not read then, and may have no usable matrix.
     pub own_profile: Option<Arc<color::Profile>>,
     /// The seconds each step of the prepare took, in the order they
     /// ran, for a consumer's log.
@@ -1002,9 +1006,17 @@ fn prepare_inner(
         monochrome: frame.layout == SensorLayout::Monochrome,
         clip_codes,
         gain_table: gain_table::placed_of(frame),
-        own_profile: match frame.dng.tables {
-            Some(_) if settings.profile.is_none() && frame.own_render() => {
-                Some(Arc::new(color::Profile::from_frame(frame)?))
+        own_profile: match frame.dng.tables.as_deref() {
+            Some(tables)
+                if frame.layout != SensorLayout::Monochrome
+                    && settings.profile.is_none()
+                    && (frame.own_render() || !tables.maps.is_empty()) =>
+            {
+                let mut profile = color::Profile::from_frame(frame)?;
+                if !frame.own_render() {
+                    profile.look = None;
+                }
+                Some(Arc::new(profile))
             }
             _ => None,
         },
@@ -1233,13 +1245,17 @@ pub fn finish(
 ) -> Result<Developed> {
     let image = WorkingImage::from_data(prepared.width, prepared.height, rgb)?;
     let cols = prepared.white_balance.matrix_f32();
-    // The file's own render brings its own profile's tables, unless a
-    // profile is chosen in its place.
-    let own = settings.gain_table.filter(|_| settings.profile.is_none());
-    let profile = match own {
-        Some(_) => &prepared.own_profile,
-        None => &settings.profile,
-    };
+    // Without a chosen DCP, the file's own profile stands in: its hue
+    // map is part of the embedded calibration and runs with or without
+    // the file's own render; its look table runs only with that render.
+    // A monochrome frame skips the profile's color tables as it skips
+    // the other color steps.
+    let own = settings
+        .gain_table
+        .filter(|_| settings.profile.is_none() && prepared.gain_table.is_some());
+    let profile = (!prepared.monochrome)
+        .then(|| settings.profile.as_ref().or(prepared.own_profile.as_ref()))
+        .flatten();
     // The profile's map, straight after the matrix it is defined
     // against, and before anything that moves a pixel: this is the
     // last of the camera's own color. A map that does nothing is not
@@ -1269,17 +1285,19 @@ pub fn finish(
     // read; but one under zero is no gain in that render, it is a ramp
     // in the curve after the table (the consumer's, as the curve is).
     let look = match profile {
-        Some(profile) if own.is_some() || settings.profile_look => match &profile.look {
-            Some(look) if !look.is_identity() => {
-                let offset = profile.baseline_exposure_offset.unwrap_or(0.0);
-                let stops = match own {
-                    Some(stops) => stops.max(0.0),
-                    None => settings.look_baseline + offset,
-                };
-                Some(profile::MapStage::look((**look).clone(), stops)?)
+        Some(profile) if own.is_some() || (settings.profile.is_some() && settings.profile_look) => {
+            match &profile.look {
+                Some(look) if !look.is_identity() => {
+                    let offset = profile.baseline_exposure_offset.unwrap_or(0.0);
+                    let stops = match own {
+                        Some(stops) => stops.max(0.0),
+                        None => settings.look_baseline + offset,
+                    };
+                    Some(profile::MapStage::look((**look).clone(), stops)?)
+                }
+                _ => None,
             }
-            _ => None,
-        },
+        }
         _ => None,
     };
     // Each of them reads its own pixel alone, so all that are on go in
@@ -1558,9 +1576,8 @@ fn balanced_samples(
 ) -> Result<BalancedSamples> {
     let normalized = normalize_levels_to(frame, top);
     laps.lap("levels");
-    let crop = frame.effective_crop();
-    let (mut samples, width, height) = crop_samples(&normalized, frame.width, frame.channels, crop);
-    drop(normalized);
+    let (mut samples, crop) = crop_normalized(frame, normalized);
+    let (width, height) = (crop.width, crop.height);
     // Before anything reads a neighbor: one NaN among the samples is
     // spread by every pass that does.
     repair_nans(frame, &mut samples, (width, height), crop);
@@ -1659,6 +1676,12 @@ fn balanced_samples(
             }
             laps.lap("noise");
             if let (Some(options), Some(estimate), false) = (hot_pixels, &noise, merged) {
+                // The local test weighs each color by its response, and
+                // one plane has one color.
+                let options = hotpixels::HotPixelOptions {
+                    local: f32::INFINITY,
+                    ..options
+                };
                 hot = Some(hotpixels::fix_hot_pixels(
                     &mut samples,
                     width,
@@ -1962,6 +1985,20 @@ fn normalize_with_deltas(frame: &RawFrame, deltas: &BlackDeltas) -> Vec<f32> {
     out
 }
 
+/// Keep the levels buffer when the crop takes the whole sensor.
+/// A smaller crop still gets its own allocation, so the prepared
+/// frame does not hold on to the discarded margins.
+fn crop_normalized(frame: &RawFrame, samples: Vec<f32>) -> (Vec<f32>, Rect) {
+    let crop = frame.effective_crop();
+    let samples = if (crop.x, crop.y, crop.width, crop.height) == (0, 0, frame.width, frame.height)
+    {
+        samples
+    } else {
+        crop_samples(&samples, frame.width, frame.channels, crop).0
+    };
+    (samples, crop)
+}
+
 /// Copy `rect` out of an interleaved buffer. Returns the data and its
 /// dimensions.
 pub fn crop_samples(
@@ -1980,17 +2017,36 @@ pub fn crop_samples(
 
 /// Multiply each CFA sample by the gain for its filter color.
 pub fn apply_gains_cfa(samples: &mut [f32], width: usize, pattern: &CfaPattern, gains: [f32; 3]) {
+    let gain = |y, x| {
+        let c = pattern
+            .color_at(y, x)
+            .rgb_index()
+            .expect("RGB pattern checked by caller");
+        gains[c]
+    };
+    // The pattern already starts at the crop's origin. Read all four
+    // gains there once, then multiply adjacent pairs in each row.
+    let bayer =
+        rcd::is_bayer(pattern).then(|| [[gain(0, 0), gain(0, 1)], [gain(1, 0), gain(1, 1)]]);
     samples
         .par_chunks_mut(width)
         .enumerate()
         .for_each(|(y, row)| {
             own_row(row, |row| {
-                for (x, s) in row.iter_mut().enumerate() {
-                    let c = pattern
-                        .color_at(y, x)
-                        .rgb_index()
-                        .expect("RGB pattern checked by caller");
-                    *s *= gains[c];
+                if let Some(tile) = bayer {
+                    let [a, b] = tile[y % 2];
+                    let (pairs, tail) = row.as_chunks_mut::<2>();
+                    for [first, second] in pairs {
+                        *first *= a;
+                        *second *= b;
+                    }
+                    if let [last] = tail {
+                        *last *= a;
+                    }
+                } else {
+                    for (x, s) in row.iter_mut().enumerate() {
+                        *s *= gain(y, x);
+                    }
                 }
             })
         });
@@ -2385,6 +2441,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// The hot pixel repair's local test weighs colors, which a
+    /// monochrome plane has none of: the aggressive repair leaves there
+    /// a lone site on a midtone it takes on the same samples in color.
+    #[test]
+    fn a_monochrome_frame_gets_no_local_hot_pixel_test() {
+        let at = |y: usize, x: usize| match (y, x) {
+            (32, 32) => 300,
+            _ => 198 + ((y * 7919 + x * 104_729 + y * x * 31) % 5) as u16,
+        };
+        let mono = mono_frame(64, 64, at);
+        let color = RawFrame {
+            layout: SensorLayout::Cfa(CfaPattern::rggb()),
+            calibrations: flat_frame().calibrations,
+            ..mono_frame(64, 64, at)
+        };
+        let hot = |frame: &RawFrame| {
+            let settings = DevelopSettings {
+                hot_pixels: Some(hotpixels::HotPixelOptions::aggressive()),
+                ..Default::default()
+            };
+            prepare(frame, &settings, true)
+                .unwrap()
+                .hot_pixels
+                .unwrap()
+                .hot
+        };
+        assert_eq!((hot(&color), hot(&mono)), (1, 0));
+    }
+
     /// No white tints a monochrome frame: a 3000 K light with a tint,
     /// or a color camera's profile, and it develops grey at its levels,
     /// as at As shot. A color frame under the same white still moves.
@@ -2480,6 +2565,36 @@ pub(crate) mod tests {
         );
         for px in denoised.image.pixels() {
             assert!((px[0] - px[1]).abs() < 1e-6 && (px[2] - px[1]).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn cfa_gains_match_the_filter_at_every_site() {
+        let bayer = CfaPattern::rggb();
+        let gains = [1.91, 0.96, 1.44];
+        for pattern in [
+            bayer.clone(),
+            bayer.shifted(1, 0),
+            bayer.shifted(0, 1),
+            bayer.shifted(1, 1),
+            CfaPattern::xtrans().shifted(3, 4),
+            super_ccd_pattern(),
+        ] {
+            for width in [1, 2, 31, 64] {
+                let mut samples: Vec<_> = (0..width * 7).map(|i| i as f32 * 0.037).collect();
+                samples[0] = -0.0;
+                let before = samples.clone();
+                apply_gains_cfa(&mut samples, width, &pattern, gains);
+                for (i, sample) in samples.iter().enumerate() {
+                    let color = pattern.color_at(i / width, i % width);
+                    let expected = before[i] * gains[color.rgb_index().unwrap()];
+                    assert_eq!(
+                        sample.to_bits(),
+                        expected.to_bits(),
+                        "{pattern}, width {width}, site {i}"
+                    );
+                }
+            }
         }
     }
 
@@ -3155,6 +3270,51 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_full_crop_keeps_the_levels_buffer() {
+        let mut frame = flat_frame();
+        let full = frame.effective_crop();
+        for crop in [None, Some(full)] {
+            frame.crop = crop;
+            let levels = normalize_levels(&frame);
+            let ptr = levels.as_ptr();
+            let expected = crop_samples(&levels, frame.width, frame.channels, full).0;
+            let (samples, rect) = crop_normalized(&frame, levels);
+            assert_eq!(rect, full);
+            assert_eq!(samples.as_ptr(), ptr);
+            assert_eq!(samples, expected);
+        }
+    }
+
+    #[test]
+    fn a_partial_crop_keeps_only_the_selected_samples() {
+        let mut frame = delta_frame();
+        let full = frame.effective_crop();
+        for crop in [
+            Rect {
+                width: full.width - 1,
+                ..full
+            },
+            Rect {
+                height: full.height - 1,
+                ..full
+            },
+            Rect {
+                x: 1,
+                y: 2,
+                width: 3,
+                height: 4,
+            },
+        ] {
+            frame.crop = Some(crop);
+            let levels = normalize_levels(&frame);
+            let expected = crop_samples(&levels, frame.width, frame.channels, crop).0;
+            let (samples, rect) = crop_normalized(&frame, levels);
+            assert_eq!(rect, crop);
+            assert_eq!(samples, expected);
+        }
+    }
+
+    #[test]
     fn crop_shifts_the_pattern_with_it() {
         let frame = flat_frame();
         let n = normalize_levels(&frame);
@@ -3430,17 +3590,34 @@ pub(crate) mod tests {
         }
     }
 
-    /// The tables are the file's own render's alone. With that render
-    /// off, or a profile chosen in its place, a file with them develops
-    /// as one without, to the bit; and one without them has nothing
-    /// more to apply under its render than its gain table map.
+    /// A file's own hue map runs on the embedded route even with its
+    /// own render off; its look table stays with its own render alone.
+    /// With a profile chosen in its place, neither runs; and a file
+    /// without tables has nothing more to apply under its render than
+    /// its gain table map.
     #[test]
-    fn a_files_tables_go_on_with_its_own_render_alone() {
+    fn a_files_tables_follow_embedded_and_own_render_rules() {
+        use crate::decode::Decoder;
+        use crate::testing::own_render::{Linear, linear_dng_with, table_tags};
         let (map, look) = own_tables();
-        let (with, without) = (
-            frame_with_tables(Some((&map, &look))),
-            frame_with_tables(None),
-        );
+        let make = |maps: &[(u16, HueSatMap)], look: Option<&HueSatMap>| {
+            let l = Linear {
+                level: 9000,
+                gain: Some(1.5),
+                curve: true,
+                baseline: Some(1.0),
+            };
+            let bytes = linear_dng_with(l, table_tags(maps, look));
+            let mut frame = crate::decode::RawlerDecoder.decode_bytes(&bytes).unwrap();
+            let n = frame.samples.len() as u32;
+            frame.samples =
+                Samples::U16((0..n).map(|i| (4600 + (i * 7919) % 8900) as u16).collect());
+            frame
+        };
+        let with = make(&[(21, map.clone())], Some(&look));
+        let map_only = make(&[(21, map.clone())], None);
+        let look_only = make(&[], Some(&look));
+        let without = make(&[], None);
         let bits = |frame: &RawFrame, settings: &DevelopSettings| -> Vec<u32> {
             let image = develop(frame, settings).unwrap().image;
             image.data.iter().map(|v| v.to_bits()).collect()
@@ -3455,8 +3632,15 @@ pub(crate) mod tests {
             profile: Some(Arc::new(dcp.profile().unwrap())),
             ..on.clone()
         };
-        assert_eq!(bits(&with, &off), bits(&without, &off));
+        // With own render off (even with profile_look: true by default):
+        // the hue map runs, and the look table stays off.
+        assert_eq!(bits(&with, &off), bits(&map_only, &off));
+        assert_ne!(bits(&with, &off), bits(&without, &off));
+        assert_eq!(bits(&look_only, &off), bits(&without, &off));
+        // With a chosen DCP: neither embedded table runs.
         assert_eq!(bits(&with, &chosen), bits(&without, &chosen));
+        // With own render on: both the hue map and the look table run.
+        assert_ne!(bits(&with, &on), bits(&map_only, &on));
         assert_ne!(bits(&with, &on), bits(&without, &on));
         // Nor is the file's own profile read under a chosen one: with no
         // matrix of its own, the file develops by the chosen one's.
@@ -3471,6 +3655,191 @@ pub(crate) mod tests {
         gain_table::apply(&mut apart, prepared.gain_table.as_ref().unwrap(), 1.0);
         let apart: Vec<u32> = apart.data.iter().map(|v| v.to_bits()).collect();
         assert_eq!(bits(&without, &on), apart);
+    }
+
+    /// A converted DNG with `ForwardMatrix1/2`, a paired
+    /// `ProfileHueSatMap` per illuminant, and a `ProfileLookTable`, but
+    /// no `ProfileGainTableMap` (no own render, as Adobe DNG Converter
+    /// writes): the embedded route applies the blended hue map and
+    /// leaves the look table out, even when `profile_look` is true or
+    /// `gain_table` is asked for; a chosen DCP overrides the hue map.
+    #[test]
+    fn a_converted_dngs_hue_map_runs_on_embedded_without_its_look_table() {
+        use crate::decode::Decoder;
+        use crate::testing::own_render::{Linear, linear_dng_with, table_tags};
+        use ::rawler::formats::tiff::{SRational, Value};
+        use ::rawler::tags::DngTag;
+        let (map_warm, look) = own_tables();
+        let mut map_cool = map_warm.clone();
+        for e in &mut map_cool.data {
+            e[1] *= 1.35;
+        }
+        // A desaturated ForwardMatrix pair (as Adobe Standard embeds
+        // beside its hue map), valid and invertible in XYZ D50.
+        let fm = |scale: f64| {
+            let m = [
+                0.55 * scale,
+                0.25,
+                0.16,
+                0.22,
+                0.68 * scale,
+                0.10,
+                0.08,
+                0.14,
+                0.60 * scale,
+            ];
+            Value::SRational(
+                m.into_iter()
+                    .map(|v| SRational::new((v * 10_000.0).round() as i32, 10_000))
+                    .collect(),
+            )
+        };
+        let make = |maps: &[(u16, HueSatMap)], look: Option<&HueSatMap>| {
+            let l = Linear {
+                level: 9000,
+                gain: None,
+                curve: false,
+                baseline: Some(0.1),
+            };
+            let mut tags = table_tags(maps, look);
+            if maps.is_empty() {
+                // Keep the same dual illuminants and color matrices so
+                // `without` differs only in carrying no hue map.
+                let base = table_tags(&[(17, map_warm.clone()), (21, map_cool.clone())], None);
+                tags.extend(base.into_iter().filter(|(t, _)| {
+                    matches!(
+                        t,
+                        DngTag::CalibrationIlluminant1
+                            | DngTag::CalibrationIlluminant2
+                            | DngTag::ColorMatrix1
+                            | DngTag::ColorMatrix2
+                    )
+                }));
+            }
+            tags.push((DngTag::ForwardMatrix1, fm(0.95)));
+            tags.push((DngTag::ForwardMatrix2, fm(1.0)));
+            let bytes = linear_dng_with(l, tags);
+            let mut frame = crate::decode::RawlerDecoder.decode_bytes(&bytes).unwrap();
+            let n = frame.samples.len() as u32;
+            frame.samples =
+                Samples::U16((0..n).map(|i| (4600 + (i * 7919) % 8900) as u16).collect());
+            frame
+        };
+        let with_both = make(
+            &[(17, map_warm.clone()), (21, map_cool.clone())],
+            Some(&look),
+        );
+        let map_only = make(&[(17, map_warm.clone()), (21, map_cool.clone())], None);
+        let look_only = make(&[], Some(&look));
+        let without = make(&[], None);
+        assert!(!with_both.own_render() && with_both.dng.tables.is_some());
+        assert!(!without.own_render() && without.dng.tables.is_none());
+
+        let bits = |frame: &RawFrame, settings: &DevelopSettings| -> Vec<u32> {
+            let image = develop(frame, settings).unwrap().image;
+            image.data.iter().map(|v| v.to_bits()).collect()
+        };
+        let default = DevelopSettings::default();
+        assert!(default.profile_look);
+        // On a file without its own render, `prepare` strips `look` from
+        // `own_profile` while keeping `maps`.
+        let prepared = prepare(&with_both, &default, false).unwrap();
+        let own = prepared.own_profile.as_ref().expect("embedded hue map");
+        assert!(own.maps.is_some() && own.look.is_none());
+        // Embedded applies the hue map and never the look table.
+        assert_eq!(bits(&with_both, &default), bits(&map_only, &default));
+        assert_ne!(bits(&with_both, &default), bits(&without, &default));
+        assert_eq!(bits(&look_only, &default), bits(&without, &default));
+        // Even if gain_table is set on a file with no gain table map,
+        // its look table stays off.
+        let asked_gain = DevelopSettings {
+            gain_table: Some(1.0),
+            ..default.clone()
+        };
+        assert_eq!(bits(&with_both, &asked_gain), bits(&map_only, &default));
+        // Same for one of our own DNGs (`dng.ours`) even if it carried a
+        // gain table map: `!frame.own_render()` strips its look table.
+        let mut ours = frame_with_tables(Some((&map_cool, &look)));
+        ours.dng.ours = true;
+        assert!(!ours.own_render());
+        let prepared_ours = prepare(&ours, &asked_gain, false).unwrap();
+        assert!(prepared_ours.gain_table.is_some());
+        assert!(prepared_ours.own_profile.as_ref().unwrap().look.is_none());
+
+        // Matches bare develop (no tables) followed by the CCT-blended
+        // MapStage, at both warm and cool white points.
+        let profile = color::Profile::from_frame(&with_both).unwrap();
+        for cct in [2856.0, 4500.0, 6500.0] {
+            let settings = DevelopSettings {
+                white_point: WhitePoint::TempTint(rawcolor::TempTint { cct, duv: 0.0 }),
+                ..default.clone()
+            };
+            let developed = develop(&with_both, &settings).unwrap();
+            let mut expected = develop(&without, &settings).unwrap().image;
+            let blended = profile
+                .map_at_cct(developed.white_balance.temp_tint.cct)
+                .unwrap()
+                .unwrap();
+            profile::MapStage::new(blended)
+                .unwrap()
+                .apply(&mut expected);
+            let got: Vec<u32> = developed.image.data.iter().map(|v| v.to_bits()).collect();
+            let want: Vec<u32> = expected.data.iter().map(|v| v.to_bits()).collect();
+            assert_eq!(got, want, "cct {cct}");
+        }
+
+        // A chosen external DCP overrides the embedded hue map.
+        let dcp = crate::dcp::tests::test_dcp(Some(look.clone()), None);
+        let chosen = DevelopSettings {
+            profile: Some(Arc::new(dcp.profile().unwrap())),
+            ..default
+        };
+        assert_eq!(bits(&with_both, &chosen), bits(&without, &chosen));
+    }
+
+    /// A monochrome DNG that carries a `ProfileHueSatMap` (or is
+    /// developed under a DCP with one) skips the hue map, just as it
+    /// skips the other color steps.
+    #[test]
+    fn a_monochrome_dng_skips_its_hue_map() {
+        let mut map = HueSatMap::identity(4, 2, 1);
+        for e in &mut map.data {
+            e[2] = 0.5;
+        }
+        let bare = mono_frame(8, 6, |y, x| 150 + ((y * 8 + x) * 23 % 900) as u16);
+        let mut with_map = bare.clone();
+        with_map.dng.tables = Some(Arc::new(crate::dcp::DngTables {
+            maps: vec![(21, map.clone())],
+            look: Some(Arc::new(map.clone())),
+        }));
+
+        let own = color::Profile::from_frame(&with_map).unwrap();
+        assert!(own.maps.is_none() && own.look.is_none());
+
+        let default = DevelopSettings::default();
+        let prepared = prepare(&with_map, &default, false).unwrap();
+        assert!(prepared.own_profile.is_none());
+
+        let bits = |frame: &RawFrame, settings: &DevelopSettings| -> Vec<u32> {
+            let image = develop(frame, settings).unwrap().image;
+            image.data.iter().map(|v| v.to_bits()).collect()
+        };
+        let want = bits(&bare, &default);
+        assert_eq!(bits(&with_map, &default), want);
+
+        // Even under a chosen DCP carrying value-scaling hue map and
+        // look table.
+        let mut dcp_profile = color::Profile::embedded(color::monochrome_profile());
+        dcp_profile.maps = Some(Arc::new(crate::dcp::HueSatMaps {
+            primary: map.clone(),
+            secondary: None,
+        }));
+        dcp_profile.look = Some(Arc::new(map));
+        let chosen = DevelopSettings {
+            profile: Some(Arc::new(dcp_profile)),
+            ..default
+        };
+        assert_eq!(bits(&with_map, &chosen), want);
     }
 
     #[test]

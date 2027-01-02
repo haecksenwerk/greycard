@@ -145,7 +145,7 @@ fn the_vectorscope_folds_the_shot_away_and_back() {
         (e.absolute_position(), e.size())
     };
     let choose = |name: &str| {
-        crate::testing::click_segment(&app, "PanelHead::scope-row", name);
+        crate::testing::pick_scope(&app, name);
         assert_eq!(app.get_scope(), name, "the click chose {name}");
     };
     // The shot's exposure line, which says the test's "1/250 s".
@@ -391,6 +391,365 @@ fn the_badge_is_hidden_in_culling_with_the_proof_on() {
     assert_ne!(app.get_proof_badge(), "");
     app.set_culling(true);
     assert_eq!(app.get_proof_badge(), "");
+}
+
+/// The bounds of a control in the bar under the scopes, or `None`
+/// while it is not shown.
+fn in_scope_bar(app: &App, name: &str) -> Option<(f32, f32, f32, f32)> {
+    // What an `if` brings in is built on the next event.
+    crate::testing::settle(app);
+    i_slint_backend_testing::ElementHandle::find_by_element_id(app, &format!("PanelHead::{name}"))
+        .next()
+        .map(|e| {
+            let (at, size) = (e.absolute_position(), e.size());
+            (at.x, at.y, size.width, size.height)
+        })
+}
+
+/// The window given its scopes, as the startup gives them, and their
+/// names.
+fn with_scopes(app: &App) -> Vec<String> {
+    let names: Vec<String> = crate::scope::Scope::ALL
+        .iter()
+        .map(|s| s.name().to_string())
+        .collect();
+    app.set_scopes(slint::ModelRc::new(slint::VecModel::from(
+        names
+            .iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
+    )));
+    names
+}
+
+/// Whether a control in the bar under the scopes says it is on, and
+/// its name to a screen reader.
+fn scope_bar_says(app: &App, name: &str) -> (Option<bool>, Option<String>) {
+    crate::testing::settle(app);
+    let e = i_slint_backend_testing::ElementHandle::find_by_element_id(
+        app,
+        &format!("PanelHead::{name}"),
+    )
+    .next()
+    .unwrap_or_else(|| panic!("no {name} in the bar"));
+    (
+        e.accessible_checked(),
+        e.accessible_label().map(|s| s.to_string()),
+    )
+}
+
+/// A click in the middle of a control in the bar under the scopes.
+fn click_in_scope_bar(app: &App, name: &str) {
+    let (x, y, w, h) = in_scope_bar(app, name).unwrap_or_else(|| panic!("no {name} in the bar"));
+    click(app, x + w / 2.0, y + h / 2.0);
+}
+
+#[test]
+fn the_scope_is_picked_from_the_menu_under_it() {
+    let app = window(1);
+    let picked = Rc::new(std::cell::RefCell::new(Vec::new()));
+    {
+        let picked = picked.clone();
+        app.on_scope_changed(move |name| picked.borrow_mut().push(name.to_string()));
+    }
+    let scopes = with_scopes(&app);
+    assert!(scopes.len() > 1, "the scopes: {scopes:?}");
+    for name in scopes.iter().rev() {
+        crate::testing::pick_scope(&app, name);
+        assert_eq!(app.get_scope(), name.as_str());
+        let button = i_slint_backend_testing::ElementHandle::find_by_element_id(
+            &app,
+            "PanelHead::scope-drop",
+        )
+        .next()
+        .expect("the scopes' button");
+        assert_eq!(
+            button.accessible_value().as_deref(),
+            Some(name.as_str()),
+            "the button says the scope"
+        );
+        // The menu opened again has that scope checked, and no other.
+        let (at, size) = crate::testing::by_id(&app, "PanelHead::scope-drop");
+        click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let checked: Vec<String> = crate::testing::menu_entries(&app)
+            .iter()
+            .filter(|e| e.accessible_checked() == Some(true))
+            .filter_map(|e| e.accessible_label().map(|s| s.to_string()))
+            .collect();
+        assert_eq!(checked, std::slice::from_ref(name), "the menu's check");
+        crate::testing::pick_scope_entry(&app, name);
+    }
+    // Each scope picked, then picked again from the menu that checked it.
+    let wanted: Vec<String> = scopes
+        .iter()
+        .rev()
+        .flat_map(|name| [name.clone(), name.clone()])
+        .collect();
+    assert_eq!(*picked.borrow(), wanted, "each pick is told once");
+}
+
+#[test]
+fn mask_is_in_the_bar_only_while_a_mask_is_active() {
+    let app = window(1);
+    let changed = Rc::new(Cell::new(0));
+    {
+        let changed = changed.clone();
+        app.on_scope_selection_changed(move || changed.set(changed.get() + 1));
+    }
+    app.set_scope_mask_active(false);
+    assert_eq!(in_scope_bar(&app, "selection-toggle"), None);
+    app.set_scope_mask_active(true);
+    assert_eq!(
+        scope_bar_says(&app, "selection-toggle"),
+        (Some(false), Some(crate::tr!("Mask")))
+    );
+    click_in_scope_bar(&app, "selection-toggle");
+    assert!(app.get_scope_selection());
+    assert_eq!(changed.get(), 1, "the scopes are told");
+    assert_eq!(scope_bar_says(&app, "selection-toggle").0, Some(true));
+    click_in_scope_bar(&app, "selection-toggle");
+    assert!(!app.get_scope_selection());
+    assert_eq!(scope_bar_says(&app, "selection-toggle").0, Some(false));
+    assert_eq!(changed.get(), 2);
+    // Nothing else of the bar moves as it comes and goes.
+    let before = (
+        in_scope_bar(&app, "scope-drop"),
+        in_scope_bar(&app, "proof-pill"),
+    );
+    app.set_scope_mask_active(false);
+    assert_eq!(in_scope_bar(&app, "selection-toggle"), None);
+    assert_eq!(
+        (
+            in_scope_bar(&app, "scope-drop"),
+            in_scope_bar(&app, "proof-pill")
+        ),
+        before
+    );
+}
+
+#[test]
+fn the_bars_proof_turns_the_proof_on_and_names_its_profile() {
+    let app = window(1);
+    app.set_proof_profile("Display P3".into());
+    let changed = Rc::new(Cell::new(0));
+    {
+        let changed = changed.clone();
+        app.on_proof_changed(move || changed.set(changed.get() + 1));
+    }
+    assert_eq!(
+        scope_bar_says(&app, "proof-pill"),
+        (Some(false), Some(crate::tr!("Proof: {}", "Display P3")))
+    );
+    assert_eq!(
+        in_scope_bar(&app, "gamut-toggle"),
+        None,
+        "no warning to switch with the proof off"
+    );
+    click_in_scope_bar(&app, "proof-pill");
+    assert!(app.get_proofing());
+    assert_eq!(changed.get(), 1, "the engine is told");
+    assert_eq!(app.get_proof_badge(), crate::tr!("Proof: {}", "Display P3"));
+    assert_eq!(scope_bar_says(&app, "proof-pill").0, Some(true));
+    // The gamut warning, beside it while the proof is on.
+    assert_eq!(
+        scope_bar_says(&app, "gamut-toggle"),
+        (Some(false), Some(crate::tr!("Gamut warning")))
+    );
+    click_in_scope_bar(&app, "gamut-toggle");
+    assert!(app.get_gamut_warning());
+    assert_eq!(changed.get(), 2);
+    assert_eq!(
+        app.get_proof_badge(),
+        crate::tr!("Proof: {} \u{b7} gamut", "Display P3")
+    );
+    assert_eq!(scope_bar_says(&app, "gamut-toggle").0, Some(true));
+    click_in_scope_bar(&app, "gamut-toggle");
+    assert!(!app.get_gamut_warning());
+    click_in_scope_bar(&app, "gamut-toggle");
+    assert_eq!(changed.get(), 4);
+    // The proof off and on again finds the warning as it was left.
+    click_in_scope_bar(&app, "proof-pill");
+    assert!(!app.get_proofing());
+    assert_eq!(changed.get(), 5);
+    assert_eq!(in_scope_bar(&app, "gamut-toggle"), None);
+    click_in_scope_bar(&app, "proof-pill");
+    assert_eq!(scope_bar_says(&app, "gamut-toggle").0, Some(true));
+    // A profile file is named by its stem, as on the badge.
+    set_proof_file(&app, "/somewhere/Fogra39 coated.icc");
+    app.set_proof_profile("File".into());
+    assert_eq!(
+        scope_bar_says(&app, "proof-pill").1,
+        Some(crate::tr!("Proof: {}", "Fogra39 coated"))
+    );
+}
+
+/// The proof's pill says its key at the pointer, the proof off or on.
+/// Words cut short for the room lead what it says.
+#[test]
+fn the_bars_proof_says_its_key_at_the_pointer() {
+    use crate::testing::rest_on_id;
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+    with_scopes(&app);
+    let said = || {
+        in_scope_bar(&app, "proof-pill").expect("the pill");
+        rest_on_id(&app, "PanelHead::proof-pill");
+        let said = app.get_tip_text().to_string();
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(2.0, 2.0),
+            });
+        slint::platform::update_timers_and_animations();
+        said
+    };
+    let off = format!("{} (S)", crate::tr!("Soft proof"));
+    let on = crate::tr!("Soft proof on (S turns it off)");
+    assert_eq!(said(), off);
+    app.set_proofing(true);
+    assert_eq!(said(), on);
+    // A long profile name in the narrowest panel is cut.
+    set_proof_file(&app, "/somewhere/ISO Coated v2 300 percent ECI.icc");
+    app.set_proof_profile("File".into());
+    app.set_right_size(280.0);
+    let long = crate::tr!("Proof: {}", "ISO Coated v2 300 percent ECI");
+    assert_eq!(said(), format!("{long} \u{b7} {on}"));
+    // A short name has its room again, and the tip is the key alone.
+    app.set_proof_profile("sRGB".into());
+    app.set_proofing(false);
+    assert_eq!(said(), off);
+}
+
+/// The proof's pill stays where it is as the proof turns on and off, so
+/// clicks that follow one another all land on it and none on the gamut
+/// warning, with a mask active or not and in the narrowest panel.
+#[test]
+fn the_bars_proof_stays_under_the_pointer() {
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+    let scopes = with_scopes(&app);
+    for (width, profile, mask) in [280.0, 334.0]
+        .into_iter()
+        .flat_map(|w| ["sRGB", "Display P3"].map(|p| (w, p)))
+        .flat_map(|(w, p)| [false, true].map(|m| (w, p, m)))
+    {
+        app.set_right_size(width);
+        app.set_proof_profile(profile.into());
+        app.set_scope_mask_active(mask);
+        for scope in &scopes {
+            let case = format!("{profile} at {width}, {scope}, mask {mask}");
+            app.set_scope(scope.as_str().into());
+            let off = in_scope_bar(&app, "proof-pill").expect("the pill");
+            let y = off.1 + off.3 / 2.0;
+            // Each end of the pill in turn.
+            for x in [off.0 + 4.0, off.0 + off.2 - 4.0] {
+                for on in [true, false] {
+                    click(&app, x, y);
+                    assert_eq!(app.get_proofing(), on, "{case}");
+                    assert_eq!(in_scope_bar(&app, "proof-pill"), Some(off), "{case}");
+                    assert_eq!(in_scope_bar(&app, "gamut-toggle").is_some(), on, "{case}");
+                }
+            }
+            assert!(!app.get_gamut_warning(), "{case}");
+        }
+    }
+}
+
+#[test]
+fn culling_leaves_the_bar_its_scope_alone() {
+    let app = window(1);
+    app.set_scope_mask_active(true);
+    app.set_proofing(true);
+    for name in [
+        "scope-drop",
+        "selection-toggle",
+        "gamut-toggle",
+        "proof-pill",
+    ] {
+        assert!(in_scope_bar(&app, name).is_some(), "{name} in Develop");
+    }
+    let tall = in_scope_bar(&app, "scope-drop").unwrap().1;
+    // Where the head ends, under the bar.
+    let foot = || {
+        let e = i_slint_backend_testing::ElementHandle::find_by_element_id(&app, "App::head")
+            .next()
+            .expect("the panel's head");
+        e.absolute_position().y + e.size().height
+    };
+    let under = foot();
+    app.set_culling(true);
+    for name in ["selection-toggle", "gamut-toggle", "proof-pill"] {
+        assert_eq!(
+            in_scope_bar(&app, name),
+            None,
+            "{name} on the camera's JPEG"
+        );
+    }
+    let drop = in_scope_bar(&app, "scope-drop").expect("the scopes' button");
+    assert_eq!(drop.1, tall, "the bar is where it was");
+    assert_eq!(foot(), under, "and as tall");
+}
+
+/// Everything in the bar at once stays inside the narrowest panel,
+/// in a language of long words and with a long profile file name. The
+/// proof's words are cut, and nothing is over anything else.
+#[test]
+fn the_bar_fits_the_narrowest_panel() {
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+    app.set_scope_mask_active(true);
+    set_proof_file(&app, "/somewhere/ISO Coated v2 300 percent ECI.icc");
+    app.set_proof_profile("File".into());
+    app.set_proofing(true);
+    let scopes = with_scopes(&app);
+    for tag in ["en", "de", "fr", "pl", "ja", "pt_BR"] {
+        let _language = crate::testing::in_language(tag);
+        for width in [280.0, 334.0] {
+            app.set_right_size(width);
+            for scope in &scopes {
+                app.set_scope(scope.as_str().into());
+                crate::testing::settle(&app);
+                let view = i_slint_backend_testing::ElementHandle::find_by_element_id(
+                    &app,
+                    "App::panel-view",
+                )
+                .next()
+                .expect("the panel's view");
+                let (left, right) = (
+                    view.absolute_position().x,
+                    view.absolute_position().x + view.size().width,
+                );
+                let mut end = left;
+                for name in [
+                    "scope-drop",
+                    "selection-toggle",
+                    "gamut-toggle",
+                    "proof-pill",
+                ] {
+                    let (x, _, w, _) = in_scope_bar(&app, name)
+                        .unwrap_or_else(|| panic!("{tag} at {width}, {scope}: no {name}"));
+                    assert!(
+                        x >= end - 0.5 && x + w <= right + 0.5,
+                        "{tag} at {width}, {scope}: {name} from {x} to {}, after {end} and inside {right}",
+                        x + w
+                    );
+                    end = x + w;
+                }
+                let (_, _, pill, _) = in_scope_bar(&app, "proof-pill").unwrap();
+                assert!(
+                    pill >= 40.0,
+                    "{tag} at {width}, {scope}: the proof is {pill} wide"
+                );
+                // The two pictures keep their squares.
+                for name in ["selection-toggle", "gamut-toggle"] {
+                    let (_, _, w, h) = in_scope_bar(&app, name).unwrap();
+                    assert_eq!((w, h), (24.0, 24.0), "{tag} at {width}, {scope}: {name}");
+                }
+            }
+        }
+    }
 }
 
 /// A pick with a single-shot dropper (White, Range, Defringe) does
@@ -1486,6 +1845,299 @@ fn brush_strokes(state: &Rc<Shared>) -> Vec<greycard_edit::brush::Stroke> {
             })
             .collect()
     })
+}
+
+/// Alt down or up, as the window's own events tell it.
+fn hold_alt(app: &App, down: bool) {
+    use slint::winit_030::winit::event::{Modifiers, WindowEvent};
+    use slint::winit_030::winit::keyboard::ModifiersState;
+    let now = if down {
+        ModifiersState::ALT
+    } else {
+        ModifiersState::empty()
+    };
+    crate::panel::side_buttons::SideButtons::default()
+        .event(app, &WindowEvent::ModifiersChanged(Modifiers::from(now)));
+}
+
+/// Alt at a brush stroke's press makes that stroke an Erase and leaves
+/// the brush row alone. The key taken or let go mid-stroke changes only
+/// the next one. Ctrl with it does the same, and Shift draws straight.
+#[test]
+fn alt_with_the_brush_erases_and_leaves_the_row_as_it_was() {
+    use greycard_edit::brush::Op;
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let (app, state, _worker) = hover_frame(1.0);
+    let key = |key: Key, down: bool| {
+        let text: slint::SharedString = key.into();
+        app.window().dispatch_event(if down {
+            WindowEvent::KeyPressed { text }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+        if key == Key::Alt {
+            hold_alt(&app, down);
+        }
+        slint::platform::update_timers_and_animations();
+    };
+    let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+    let button = PointerEventButton::Left;
+    let send = |event: WindowEvent| app.window().dispatch_event(event);
+    let last = || brush_strokes(&state).last().expect("a stroke").op;
+    let path = [(600.0, 400.0), (620.0, 400.0), (680.0, 420.0)];
+
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    crate::testing::drag(&app, &path);
+    settle_save();
+    assert_eq!(last(), Op::Add);
+
+    for row in [Op::Add, Op::Subtract] {
+        app.set_brush_op(row.name().into());
+        // The cursor follows the key with the pointer still.
+        key(Key::Alt, true);
+        assert!(app.get_brush_alt_erase());
+        crate::testing::drag(&app, &path);
+        key(Key::Alt, false);
+        settle_save();
+        assert!(!app.get_brush_alt_erase());
+        assert_eq!(last(), Op::Erase);
+        assert_eq!(app.get_brush_op(), row.name(), "the row is left alone");
+        crate::testing::drag(&app, &path);
+        settle_save();
+        assert_eq!(last(), row, "the next stroke is the row's");
+    }
+
+    // Let go partway: an Erase to its end. Taken partway: not one, until
+    // the next stroke.
+    let row = Op::Subtract;
+    for (held_first, now, next) in [(true, Op::Erase, row), (false, row, Op::Erase)] {
+        key(Key::Alt, held_first);
+        send(WindowEvent::PointerMoved {
+            position: at(600.0, 400.0),
+        });
+        send(WindowEvent::PointerPressed {
+            position: at(600.0, 400.0),
+            button,
+        });
+        send(WindowEvent::PointerMoved {
+            position: at(620.0, 410.0),
+        });
+        key(Key::Alt, !held_first);
+        send(WindowEvent::PointerMoved {
+            position: at(660.0, 420.0),
+        });
+        assert_eq!(
+            app.get_brush_alt_erase(),
+            held_first,
+            "the cursor is the stroke's"
+        );
+        send(WindowEvent::PointerReleased {
+            position: at(660.0, 420.0),
+            button,
+        });
+        settle_save();
+        assert_eq!(last(), now);
+        assert_eq!(app.get_brush_alt_erase(), !held_first);
+        crate::testing::drag(&app, &path);
+        settle_save();
+        assert_eq!(last(), next);
+        key(Key::Alt, false);
+    }
+
+    let n = brush_strokes(&state).len();
+    key(Key::Control, true);
+    key(Key::Alt, true);
+    crate::testing::drag(&app, &path);
+    key(Key::Alt, false);
+    key(Key::Control, false);
+    settle_save();
+    assert_eq!(brush_strokes(&state).len(), n + 1);
+    assert_eq!(last(), Op::Erase, "Ctrl+Alt");
+
+    let n = brush_strokes(&state).len();
+    key(Key::Alt, true);
+    shift_click(&app, 800.0, 600.0);
+    key(Key::Alt, false);
+    let strokes = brush_strokes(&state);
+    assert_eq!(strokes.len(), n + 1);
+    assert_eq!((strokes[n].op, strokes[n].points.len()), (Op::Erase, 2));
+    assert!(near(
+        &strokes[n].points[1..],
+        &[window_to_source(&app, &state, (800.0, 600.0))]
+    ));
+}
+
+/// The brush's cursor follows Alt with the pointer still, whatever has
+/// the keyboard, and Slint's own word on Alt does not change it: Slint
+/// hears no press of an Alt held as the window gets the keyboard. The
+/// minus shows on the row's Erase too.
+#[test]
+fn the_brush_shows_a_minus_while_alt_is_held_whatever_has_the_keys() {
+    use crate::panel::side_buttons::SideButtons;
+    use slint::platform::{Key, WindowEvent};
+    use slint::winit_030::winit::event::WindowEvent as Raw;
+    let (app, state, _worker) = hover_frame(1.0);
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(600.0, 400.0),
+    });
+    let minus = || {
+        slint::platform::update_timers_and_animations();
+        // `testing::all_by_id` would take the pointer off the picture.
+        i_slint_backend_testing::ElementHandle::find_by_element_id(&app, "Viewport::brush-minus")
+            .next()
+            .is_some()
+    };
+    assert!(!minus());
+    app.set_brush_op("Erase".into());
+    assert!(minus(), "on the row's Erase");
+    app.set_brush_op("Add".into());
+    assert!(!minus());
+
+    // Right as the event is, which is what draws the cursor again.
+    hold_alt(&app, true);
+    assert!(app.get_brush_alt_erase(), "with no turn of the event loop");
+    assert!(minus());
+    hold_alt(&app, false);
+    assert!(!app.get_brush_alt_erase());
+    assert!(!minus());
+
+    hold_alt(&app, true);
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(620.0, 400.0),
+    });
+    let shift: slint::SharedString = Key::Shift.into();
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: shift.clone(),
+    });
+    assert!(minus(), "Shift taken with it");
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: shift });
+    assert!(minus());
+    crate::testing::drag(&app, &[(600.0, 400.0), (680.0, 420.0)]);
+    let last = brush_strokes(&state).last().expect("a stroke").op;
+    assert_eq!(last, greycard_edit::brush::Op::Erase);
+
+    SideButtons::default().event(&app, &Raw::Focused(false));
+    assert!(!minus(), "the window left");
+}
+
+/// Alt is the brush's, and not the menu bar's, only where the brush is
+/// shown: over the view, with no sheet and no Original up.
+#[test]
+fn the_brush_has_alt_only_where_it_is_shown() {
+    use slint::platform::WindowEvent;
+    let (app, _state, _worker) = hover_frame(1.0);
+    let to = |x: f32, y: f32| {
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+    };
+    app.set_panel_tab("Masks".into());
+    to(600.0, 400.0);
+    assert!(!app.get_brush_has_alt(), "no brush");
+    app.invoke_new_mask();
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    assert!(app.get_brush_has_alt());
+
+    // Back from another window with the pointer where it was.
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(false));
+    app.window()
+        .dispatch_event(WindowEvent::WindowActiveChanged(true));
+    assert!(app.get_brush_has_alt());
+
+    app.set_keys_open(true);
+    assert!(!app.get_brush_has_alt(), "a sheet");
+    app.set_keys_open(false);
+    app.set_original_on(true);
+    assert!(!app.get_brush_has_alt(), "the Original");
+    app.set_original_on(false);
+    to(1400.0, 400.0);
+    assert!(!app.get_brush_has_alt(), "over the panel");
+}
+
+/// A tap of Alt opens no hidden menu bar while the brush is over the
+/// view, at its press or its release, as the bar would move the picture
+/// under it. It opens one anywhere else, and closes one already open.
+#[test]
+fn a_tap_of_alt_over_the_view_with_the_brush_opens_no_hidden_menu_bar() {
+    use slint::platform::{Key, WindowEvent};
+    let (app, _state, _worker) = hover_frame(1.0);
+    let to = |x: f32| {
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, 400.0),
+        });
+    };
+    let (view, panel) = (600.0, 1400.0);
+    let tap = |from: f32, until: f32| {
+        to(from);
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Alt.into(),
+        });
+        to(until);
+        app.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Alt.into(),
+        });
+        app.get_menu_peek()
+    };
+    app.set_menu_bar_drawn(true);
+    app.set_menu_bar_hideable(true);
+    app.set_menu_bar_shown(false);
+    app.set_panel_tab("Masks".into());
+    assert!(tap(view, view), "no brush");
+    assert!(!tap(view, view), "no brush, the bar open");
+
+    app.invoke_new_mask();
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    assert!(!tap(view, view), "over the view");
+    assert!(!tap(view, panel), "pressed over the view");
+    assert!(!tap(panel, view), "let go over the view");
+    assert!(tap(panel, panel), "over the panel");
+    assert!(!tap(view, view), "the bar open");
+}
+
+/// Alt erases with a Quick Brush too, and the settings kept for that
+/// brush stay as they were, its Add or Subtract among them.
+#[test]
+fn alt_erases_with_a_quick_brush_and_keeps_its_settings() {
+    use greycard_edit::brush::Op;
+    let (app, state, _worker) = hover_frame(1.0);
+    let path = [(600.0, 400.0), (620.0, 400.0), (680.0, 420.0)];
+    let kept = || {
+        let st = state.borrow();
+        let masks = &st.develop.edit.adjustments;
+        assert_eq!(masks.len(), 1);
+        masks[0].quick_brush.clone().expect("still a Quick Brush")
+    };
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    for row in [Op::Add, Op::Subtract] {
+        app.set_brush_op(row.name().into());
+        crate::testing::drag(&app, &path);
+        settle_save();
+        let before = kept();
+        assert_eq!(before.op, row);
+
+        hold_alt(&app, true);
+        crate::testing::drag(&app, &path);
+        settle_save();
+        assert!(kept().same_settings(&before), "with the key held");
+        hold_alt(&app, false);
+        settle_save();
+        assert!(kept().same_settings(&before), "with the key let go");
+        assert_eq!(app.get_brush_op(), row.name());
+
+        let strokes = brush_strokes(&state);
+        let [.., painted, erased] = &strokes[..] else {
+            panic!("two strokes");
+        };
+        assert_eq!((painted.op, erased.op), (row, Op::Erase));
+    }
 }
 
 /// Shift's click with a brush in hand (issue 177): with no stroke yet
@@ -5374,11 +6026,17 @@ fn film_sent(app: &App, state: &Rc<Shared>) -> bool {
 
 /// The Color mask's dropper goes down with what it was picking for, and
 /// the film comes back: the shape undone or deleted, another shape
-/// or the mask itself chosen, a shape added, or the mask deleted or copied.
+/// or the mask itself chosen, a shape added, moved, converted, duplicated,
+/// or pasted, or the mask deleted or copied.
 #[test]
 fn the_color_masks_dropper_goes_with_its_shape() {
+    use crate::ShapeAction;
     type Route = (&'static str, fn(&App));
-    let routes: [Route; 9] = [
+    fn act(app: &App, action: ShapeAction, row: i32) {
+        app.global::<crate::MasksState>()
+            .invoke_part_action(action, row);
+    }
+    let routes: [Route; 15] = [
         ("undone", |app| app.invoke_undo()),
         ("the shape deleted", |app| app.invoke_delete_shape_at(1)),
         ("another shape chosen", |app| {
@@ -5397,6 +6055,25 @@ fn the_color_masks_dropper_goes_with_its_shape() {
         ("the mask duplicated", |app| app.invoke_mask_duplicated(0)),
         ("the mask duplicated and inverted", |app| {
             app.invoke_mask_action(crate::MaskAction::DuplicateInvert, 0)
+        }),
+        ("the shape moved", |app| act(app, ShapeAction::Up, 1)),
+        ("the shape dragged", |app| {
+            app.global::<crate::MasksState>().invoke_part_moved(1, 0)
+        }),
+        ("the shape converted", |app| {
+            act(app, ShapeAction::Convert, 1)
+        }),
+        ("the shape duplicated", |app| {
+            act(app, ShapeAction::Duplicate, 1)
+        }),
+        ("a shape pasted under it", |app| {
+            act(app, ShapeAction::Copy, 1);
+            assert_eq!(app.get_picking(), "Range", "a copy changes nothing");
+            act(app, ShapeAction::Paste, 1);
+        }),
+        ("a shape pasted into its mask", |app| {
+            act(app, ShapeAction::Copy, 1);
+            app.invoke_mask_action(crate::MaskAction::PasteShape, 0)
         }),
     ];
     for (what, go) in routes {
@@ -5419,6 +6096,27 @@ fn the_color_masks_dropper_goes_with_its_shape() {
         rested(&app, &state);
         assert!(state.borrow().develop.generation > asked, "{what}");
     }
+}
+
+/// A shape moved with Film on asks for a develop when it puts the Color
+/// mask's dropper down, which had the film off, and for none with no
+/// dropper out.
+#[test]
+fn a_shape_moved_under_a_film_asks_for_its_develop() {
+    let (app, state, _worker) = a_frame_with_a_mask();
+    app.invoke_add_shape("Luminance".into(), "Add".into());
+    a_color_shape_under_a_film(&app, &state);
+    let asked = Rc::new(std::cell::Cell::new(0));
+    app.on_develop_changed({
+        let asked = asked.clone();
+        move || asked.set(asked.get() + 1)
+    });
+    let masks = app.global::<crate::MasksState>();
+    masks.invoke_part_action(crate::ShapeAction::Up, 1);
+    assert!(film_sent(&app, &state));
+    assert_eq!(asked.get(), 1, "the film's develop asked for");
+    masks.invoke_part_action(crate::ShapeAction::Down, 0);
+    assert_eq!(asked.get(), 1, "no dropper out: no ask");
 }
 
 /// A dropper whose button stays on the panel stays in hand: another mask
@@ -5447,6 +6145,25 @@ fn the_color_masks_dropper_stays_with_its_shape() {
         assert_eq!(app.get_picking(), "Range", "{what}");
         assert!(!film_sent(&app, &state), "{what}");
     }
+}
+
+/// It goes down too for a change of the film it has off, which would
+/// show nothing: a preset's.
+#[test]
+fn the_color_masks_dropper_goes_down_for_a_film() {
+    use greycard_edit::preset::{Entry, Preset, Section};
+    let (app, state, _worker) = a_frame_with_a_mask();
+    a_color_shape_under_a_film(&app, &state);
+    let mut edit = state.borrow().develop.edit.clone();
+    edit.film.exposure = 1.0;
+    state.borrow_mut().develop.presets = vec![Entry {
+        path: std::path::PathBuf::new(),
+        preset: Preset::from_edit("Film", &edit, &[Section::Film]),
+    }];
+    app.invoke_preset_applied(0);
+    assert_eq!(app.get_picking(), "");
+    assert_eq!(state.borrow().develop.edit.film.exposure, 1.0);
+    assert!(film_sent(&app, &state));
 }
 
 /// A Color pick under a film reads the scene's color, not the print's
